@@ -127,7 +127,7 @@
     const measured = readMeasured({ ...widget, store: storesInGap[0] }, visible);
     if (!measured) return standard;
     const learned = taught.get(root);
-    if (learned && samePoints(learned, measured)) return { ...measured, interaction: 'Два клика, подтверждённые ручным примером' };
+    if (learned && samePoints(learned, measured)) return { ...measured, firstObservable: learned.firstObservable, interaction: 'Два клика, подтверждённые ручным примером' };
     return { ...measured, teachable: true, error: 'Точки и SVG найдены. Покажите один ручной пример из JSON, чтобы подтвердить два клика.' };
   }
 
@@ -171,29 +171,57 @@
     return { ...widget, left, right, links, busy: points.filter(({ el }) => el.checked).map(({ id }) => id) };
   }
 
+  function calibrationPairs(widget, answer, normalize) {
+    const byLabel = (side, value) => widget[side].filter(({ label }) => normalize(label) === normalize(value));
+    return answer.map(({ left, right }, index) => {
+      const ls = byLabel('left', left), rs = byLabel('right', right);
+      const [l] = ls, [r] = rs;
+      const occupied = widget.links.filter((link) => link.left === l?.id || link.right === r?.id);
+      let reason = '';
+      if (ls.length !== 1 || rs.length !== 1) reason = 'Подпись не найдена или повторяется';
+      else if (answer.some((other, i) => i !== index && (normalize(left) === normalize(other.left) || normalize(right) === normalize(other.right)))) {
+        reason = 'Точка повторяется в JSON';
+      } else if (occupied.some((link) => link.left === l.id && link.right === r.id)) reason = 'Пара уже соединена';
+      else if (occupied.length) reason = occupied.some((link) => link.left === l.id) ? 'Левая точка уже занята другой линией' : 'Правая точка уже занята другой линией';
+      else if (!l.activator?.isConnected || !r.activator?.isConnected) reason = 'Нет доступного пользователю связанного label';
+      const auto = Boolean(l?.enabled && r?.enabled);
+      return { left, right, l, r, reason, auto, calibrationStatus: reason || (auto ? 'Свободна' :
+        'Свободна для ручного примера; программный клик по этой паре заблокирован состоянием input') };
+    });
+  }
+
   // A gesture is learned from two trusted user clicks plus the exact change in
   // page-rendered SVG. Merely detecting SVG (or receiving .click()) proves nothing.
   async function learn(widget, visible, signal) {
     const fresh = () => readGeometry(widget.root, widget.anchor, visible, widget.answer, widget.normalize);
     const initial = fresh();
     if (!initial?.teachable || !samePoints(widget, initial) || initial.busy.length) return 'Состояние изменилось. Повторите поиск.';
-    const used = (predicate) => initial.links.some(predicate);
-    const match = widget.answer.map(({ left, right }) => ({
-      l: initial.left.find(({ label }) => widget.normalize(label) === widget.normalize(left)),
-      r: initial.right.find(({ label }) => widget.normalize(label) === widget.normalize(right)),
-    })).find(({ l, r }) => !used((link) => link.left === l?.id || link.right === r?.id) && l?.enabled && r?.enabled);
-    if (!match) return 'Нет свободной пары для ручного примера.';
+    const candidates = calibrationPairs(initial, widget.answer, widget.normalize);
+    const match = candidates.find(({ reason }) => !reason);
+    if (!match) return `Ручной пример недоступен: ${[...new Set(candidates.map(({ reason }) => reason))].join('; ')}.`;
     const keys = initial.links.map(linkKey);
     const equalEdges = (state, expected) => state && samePoints(initial, state) && state.links?.length === expected.length &&
       state.links.every((edge) => expected.includes(linkKey(edge)));
     const click = (point, prompt) => new Promise((resolve) => {
-      signal.show(prompt);
+      signal.show(prompt, [match.l.activator, match.r.activator], point.activator);
       const capture = (event) => {
         if (!event.isTrusted || event.target === point.el || !point.activator.contains(event.target)) return;
         finish(true);
       };
+      let pointerStart;
+      const pointDown = (event) => {
+        if (event.isTrusted && event.isPrimary && point.activator.contains(event.target)) pointerStart = event.pointerId;
+      };
+      const pointUp = (event) => {
+        if (point === match.l && event.isTrusted && event.pointerId === pointerStart && match.r.activator.contains(event.target)) {
+          finish('drag');
+        }
+        pointerStart = undefined;
+      };
       const finish = (ok) => {
         clearTimeout(timeout);
+        widget.root.removeEventListener('pointerdown', pointDown, true);
+        widget.root.removeEventListener('pointerup', pointUp, true);
         widget.root.removeEventListener('click', capture, true);
         signal.abort.removeEventListener('abort', stop);
         resolve(ok);
@@ -201,22 +229,28 @@
       const stop = () => finish(false);
       const timeout = setTimeout(stop, 45000);
       widget.root.addEventListener('click', capture, true);
+      widget.root.addEventListener('pointerdown', pointDown, true);
+      widget.root.addEventListener('pointerup', pointUp, true);
       signal.abort.addEventListener('abort', stop, { once: true });
       if (signal.abort.aborted) stop();
     });
-    if (!await click(match.l, `Нажмите вручную слева: «${match.l.label}»`)) return 'Ручной пример отменён или не получен.';
+    const pairTitle = `Пара: «${match.l.label}» → «${match.r.label}».`;
+    const first = await click(match.l, `Нажмите вручную слева: «${match.l.label}». ${pairTitle}`);
+    if (first === 'drag') return 'Обнаружено перетаскивание, а не два клика. Этот жест не автоматизируется.';
+    if (!first) return 'Ручной пример отменён или не получен. Для этого режима нужны два отдельных клика.';
     await wait();
     const selected = fresh();
-    if (!equalEdges(selected, keys) || selected.busy.length !== 1 || selected.busy[0] !== match.l.id) {
+    const firstObservable = selected?.busy?.length === 1 && selected.busy[0] === match.l.id;
+    if (!equalEdges(selected, keys) || (!firstObservable && selected.busy.length !== 0)) {
       return 'Первый клик не привёл к проверяемому выбору левой точки.';
     }
-    if (!await click(match.r, `Теперь нажмите вручную справа: «${match.r.label}»`)) return 'Ручной пример отменён или не получен.';
+    if (!await click(match.r, `Теперь нажмите вручную справа: «${match.r.label}». ${pairTitle}`)) return 'Ручной пример отменён или не получен.';
     const expected = [...keys, linkKey({ left: match.l.id, right: match.r.id })];
     for (let attempt = 0; attempt < 12 && !signal.abort.aborted; attempt++) {
       await wait();
       const result = fresh();
       if (equalEdges(result, expected) && !result.busy.length) {
-        taught.set(widget.root, initial);
+        taught.set(widget.root, { ...initial, firstObservable });
         return null;
       }
     }
@@ -296,9 +330,10 @@
   }
 
   function prepare(widget, answer, normalize) {
-    if (widget.error) return { error: widget.error, pairs: answer.map((pair) => {
+    const candidates = widget.teachable ? calibrationPairs(widget, answer, normalize) : [];
+    if (widget.error) return { error: widget.error, canTeach: candidates.some(({ reason }) => !reason) && !widget.busy?.length, pairs: answer.map((pair, index) => {
       const found = ['left', 'right'].every((side) => widget[side]?.filter(({ label }) => normalize(label) === normalize(pair[side])).length === 1);
-      return { ...pair, found, status: found ? 'Точки найдены; действие не подтверждено' : 'Не найдено однозначно' };
+      return { ...pair, found, calibrationStatus: candidates[index]?.calibrationStatus, status: found ? 'Точки найдены; действие не подтверждено' : 'Не найдено однозначно' };
     }) };
     const pairs = answer.map(({ left, right }) => {
       const l = widget.left.filter(({ label }) => normalize(label) === normalize(left));
@@ -342,7 +377,7 @@
       if (pair.status === 'Уже соединено') continue;
       click(pair.l);
       await wait();
-      if (!same(current(), expected, [pair.l.id])) {
+      if (!same(current(), expected, plan.firstObservable === false ? [] : [pair.l.id])) {
         pair.status = 'Активация первой точки не подтверждена';
         return 'Сайт не подтвердил выбор первой точки; дальнейшие клики отменены.';
       }

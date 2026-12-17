@@ -549,17 +549,36 @@ const puppeteer = require('puppeteer-core');
       task.removeAttribute('aria-describedby');
       const svg = task.querySelector('svg');
       svg.removeAttribute('aria-label');
+      // The widget owns the connector gesture; its backing checkboxes start disabled.
+      task.querySelectorAll('input').forEach((input) => { input.disabled = true; });
+      task.addEventListener('click', (event) => {
+        const label = event.target.closest('label');
+        const input = label?.control;
+        if (!event.isTrusted || !input?.disabled) return;
+        event.preventDefault();
+        input.checked = true;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        if (svg.querySelector('line')) {
+          task.querySelectorAll('input').forEach((item) => {
+            if (!['left-1', 'right-2'].includes(item.id)) item.disabled = false;
+          });
+        }
+      });
       new MutationObserver(() => svg.querySelectorAll('line[aria-labelledby]')
         .forEach((line) => line.removeAttribute('aria-labelledby'))).observe(svg, { childList: true });
       const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
       root.querySelector('#answers').value = JSON.stringify({ answers: [data] });
       root.querySelector('#scan').click();
       if (!root.querySelector('#confirm').disabled || root.querySelector('#teach').hidden) throw new Error('Expected read-only learning');
+      if (!root.querySelector('#results').textContent.includes('Свободна для ручного примера')) throw new Error('Availability is not occupancy');
       root.querySelector('#teach').click();
     }, fivePairs);
     const waitForLesson = (message) => learned.waitForFunction((text) => Array.from(document.documentElement.children)
       .find((el) => el.shadowRoot).shadowRoot.querySelector('#status').textContent.includes(text), {}, message);
     await waitForLesson('Нажмите вручную слева');
+    assert.equal(await learned.evaluate(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelectorAll('[data-lesson-point]').length), 2);
+    assert.equal(await learned.$$eval('svg line', (nodes) => nodes.length), 0);
     // JS clicks must not qualify as the manual demonstration (the fixture ignores this injected event).
     await learned.$eval('#label-left-1', (label) => label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
     await learned.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
@@ -570,6 +589,9 @@ const puppeteer = require('puppeteer-core');
     await waitForLesson('Теперь нажмите вручную справа');
     await learned.click('#label-right-2');
     await waitForLesson('Ручной пример проверен');
+    assert.equal(await learned.evaluate(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelector('#confirm').disabled), false);
+    assert.equal(await learned.$$eval('svg line', (nodes) => nodes.length), 1);
     const learnedStage = await learnedDom.evaluate((data) => localFieldFiller.scan([data], 'learned', true), fivePairs);
     assert.equal(learnedStage.ready, 1, JSON.stringify(learnedStage.rows));
     assert.deepEqual(learnedStage.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 0 });
@@ -581,6 +603,10 @@ const puppeteer = require('puppeteer-core');
     const learnedFill = await learnedDom.evaluate(() => localFieldFiller.fill('learned'));
     assert.equal(learnedFill.filled, 1, JSON.stringify(learnedFill.rows));
     assert.deepEqual(learnedFill.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 4 });
+    assert.equal(await learned.$$eval('svg line', (nodes) => nodes.length), 5);
+    const repeat = await learnedDom.evaluate((data) => localFieldFiller.scan([data], 'repeat', true), fivePairs);
+    assert.equal(repeat.rows[0].matchingProgress.prepared, 0);
+    assert.equal((await learnedDom.evaluate(() => localFieldFiller.fill('repeat'))).filled, 1);
     assert.equal(await learned.$$eval('svg line', (nodes) => nodes.length), 5);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());

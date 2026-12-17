@@ -146,8 +146,8 @@
           row.status = 'Неоднозначно: несколько заданий или ответов';
         } else {
           const widget = row.widgets[0];
-          if (widget.teachable) row.teachable = widget;
           const prepared = matching.prepare(widget, row.answer, normalize);
+          if (prepared.canTeach) row.teachable = { ...widget, answer: row.answer };
           row.fieldLabel = `${widget.left?.length ?? 0} слева · ${widget.right?.length ?? 0} справа`;
           row.pairs = prepared.pairs;
           row.confidence = prepared.error ? 'Средняя' : 'Высокая';
@@ -275,7 +275,7 @@
           prepared: Boolean(choice || field || matching),
           matchingProgress: pairs ? { matched: pairs.filter(({ found }) => found).length, prepared: matching?.workCount ?? 0,
             created: pairs.filter(({ status }) => status === 'Соединено · подтверждено DOM').length } : undefined,
-          pairs: pairs?.map(({ left, right, status }) => ({ left, right, status })), execution })) };
+          pairs: pairs?.map(({ left, right, status, calibrationStatus }) => ({ left, right, status, calibrationStatus })), execution })) };
   }
 
   globalThis.localFieldFiller = {

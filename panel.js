@@ -95,6 +95,8 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
   let token;
   let teachToken;
   let lesson;
+  let lessonPoints = [];
+  let activeLessonPoint;
   let previewDiagnostics;
   let opened = false;
   let drag;
@@ -158,8 +160,8 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
       item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}${optionMatch ? `\nСовпадение варианта: ${optionMatch.toLowerCase()}.` : ''}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
       if (pairs) {
         const header = make('tr', {}, ...['Левый элемент', 'Правый элемент', 'Статус'].map((label) => make('th', { scope: 'col' }, label)));
-        const body = make('tbody', {}, ...pairs.map(({ left, right, status }) =>
-          make('tr', {}, make('td', {}, left ?? '—'), make('td', {}, right ?? '—'), make('td', {}, status))));
+        const body = make('tbody', {}, ...pairs.map(({ left, right, status, calibrationStatus }) =>
+          make('tr', {}, make('td', {}, left ?? '—'), make('td', {}, right ?? '—'), make('td', {}, calibrationStatus ? `${status}. Калибровка: ${calibrationStatus}` : status))));
         item.append(make('table', {}, make('thead', {}, header), body));
       }
       if (options) {
@@ -231,13 +233,17 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
   function highlights() {
     const marks = get('marks');
     marks.replaceChildren();
-    if (!opened || box.hidden || get('fill').hidden || token == null) return;
-    for (const el of engine.targets(token)) {
+    if (!opened || box.hidden || get('fill').hidden || (token == null && !lessonPoints.length)) return;
+    for (const el of lessonPoints.length ? lessonPoints : engine.targets(token)) {
       if (!el.isConnected) continue;
       const { x, y, width, height } = el.getBoundingClientRect();
       if (!width || !height || x + width < 0 || y + height < 0 || x > innerWidth || y > innerHeight) continue;
       const mark = document.createElement('div');
       mark.className = 'mark';
+      if (lessonPoints.length) {
+        mark.dataset.lessonPoint = el === activeLessonPoint ? 'current' : 'next';
+        mark.style.borderColor = el === activeLessonPoint ? '#dd5800' : '#197d55';
+      }
       Object.assign(mark.style, { left: `${x - 3}px`, top: `${y - 3}px`, width: `${width + 6}px`, height: `${height + 6}px` });
       marks.append(mark);
     }
@@ -289,10 +295,16 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
     input.disabled = get('scan').disabled = true;
     get('teach').textContent = 'Отменить ручной пример';
     highlights();
-    const show = (message) => { get('status').textContent = message; };
+    let passed = false;
+    const show = (message, points = [], active) => {
+      get('status').textContent = message;
+      lessonPoints = points; activeLessonPoint = active;
+      highlights();
+    };
     try {
       const error = await engine.teach(id, { abort: controller.signal, show });
-      if (opened) show(error || 'Ручной пример проверен. Нажмите «Найти поля» и подтвердите оставшиеся пары.');
+      passed = !error && !controller.signal.aborted;
+      if (opened && !passed) show(error || 'Ручной пример отменён.');
     } catch {
       if (opened) show('Не удалось проверить ручной пример. Автоматизация не включена.');
     } finally {
@@ -300,6 +312,12 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
       get('teach').hidden = true;
       get('teach').textContent = 'Показать ручной пример';
       input.disabled = get('scan').disabled = false;
+      lessonPoints = []; activeLessonPoint = undefined;
+      highlights();
+      if (passed && opened) {
+        get('scan').click();
+        get('status').textContent = `Ручной пример проверен. ${get('status').textContent}`;
+      }
     }
   });
   confirm.addEventListener('click', async () => {
