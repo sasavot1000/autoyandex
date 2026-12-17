@@ -117,14 +117,14 @@
     const available = fields.filter(({ reason }) => !reason);
     const choices = globalThis.localAnswerChoices;
     const groups = choices?.groups(normalize, visible) ?? [];
-    const rows = answers.map(({ question, answer }) => {
+    const rows = answers.map(({ question, answer, type: requestedType }) => {
       const key = normalize(question);
       const groupMatches = key ? groups.filter(({ prompts }) => prompts.some((prompt) => normalize(prompt) === key)) : [];
       const matches = key ? available.flatMap((candidate) => {
         const match = evidence(key, candidate.sources);
         return match?.score >= 55 ? [{ ...candidate, match }] : [];
       }) : [];
-      return { question, answer, matches, groupMatches, confidence: 'Низкая', status: 'Надёжное соответствие не найдено' };
+      return { question, answer, requestedType, matches, groupMatches, confidence: 'Низкая', status: 'Надёжное соответствие не найдено' };
     });
     const claims = new Map();
     for (const { matches, groupMatches } of rows) {
@@ -138,7 +138,8 @@
         const group = row.groupMatches[0];
         row.type = group.type;
         row.fieldLabel = `${group.type} · ${group.options.length} вариант(а)`;
-        const prepared = choices.prepare(group, row.answer, normalize);
+        const prepared = choices.prepare(group, row.answer, normalize, row.requestedType);
+        row.warning = prepared.warning || (row.requestedType && row.requestedType !== group.type ? `JSON: ${row.requestedType}; DOM: ${group.type}.` : '');
         row.options = prepared.options.map(({ label, checked, target, safe }) => ({ label, checked, target, safe }));
         if (row.groupMatches.length > 1 || row.matches.length || group.options.some(({ el }) => claims.get(el) > 1)) {
           row.ambiguous = true;
@@ -166,7 +167,10 @@
         row.confidence = match.score >= 80 ? 'Высокая' : 'Средняя';
         row.fieldLabel += ` — ${match.source}: ${match.text.slice(0, 250)}`;
         if (match.score < 80) row.status = 'Недостаточно уверенности — заполнение отключено';
-        else if (typeof row.answer !== 'string' || !compatible(field, row.answer)) row.status = 'Формат ответа не подходит этому полю';
+        else if (row.requestedType && row.requestedType !== 'TEXT') {
+          row.warning = `JSON: ${row.requestedType}; DOM: TEXT.`;
+          row.status = 'Заполнение отключено: типы не совпадают';
+        } else if (typeof row.answer !== 'string' || !compatible(field, row.answer)) row.status = 'Формат ответа не подходит этому полю';
         else {
           row.field = field;
           row.original = field.value;
@@ -177,14 +181,27 @@
     const choiceOptions = new Map(groups.flatMap(({ options }) => options.map((item) => [item.el, item])));
     const found = available.length + [...choiceOptions.values()].filter(({ safe }) => safe).length;
     if (!diagnostic) return { rows, found };
-    const details = fields.map(({ field, index, reason, sources, shown }) => ({
-      index: index + 1, type: typeOf(field), declaredType: field.getAttribute('type'), shown,
-      placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
-      context: [...new Set(sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))].slice(0, 8),
-      reason: choiceOptions.has(field) ? (choiceOptions.get(field).safe ? 'Вариант в группе; см. предпросмотр' : 'Вариант недоступен') : reason || (rows.some((row) => row.field === field) ? 'Готово к заполнению' :
-        rows.some(({ matches }) => matches.some((entry) => entry.field === field)) ?
-          'Есть кандидат, но заполнение не предложено (см. предпросмотр)' : 'Не связано ни с одним вопросом'),
-    }));
+    const details = fields.map(({ field, index, reason, sources, shown }) => {
+      const grouped = choiceOptions.get(field);
+      const option = grouped ?? (field.matches(choices?.selector ?? ':not(*)') ? choices.inspect(field, visible) : null);
+      const input = field.localName === 'input' ? {
+        name: field.name, id: field.id, checked: field.checked, disabled: field.disabled,
+        effectivelyDisabled: field.matches(':disabled'), visual: option?.inputVisual ?? choices?.visual(field, visible),
+        labels: (option?.labels ?? Array.from(field.labels ?? [], (label) => ({ text: textOf(label), ...choices.visual(label, visible) })))
+          .map(({ el, ...label }) => label),
+      } : null;
+      return {
+        index: index + 1, type: typeOf(field), declaredType: field.getAttribute('type'),
+        shown: option?.inputVisual.shown ?? shown, input,
+        placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
+        context: [...new Set(sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))].slice(0, 8),
+        reason: option ? option.reason || (!grouped ? 'Вариант не связан с группой вопроса' :
+          option.viaLabel ? 'Доступен через связанный видимый label' : 'Вариант доступен; см. предпросмотр') :
+          reason || (rows.some((row) => row.field === field) ? 'Готово к заполнению' :
+            rows.some(({ matches }) => matches.some((entry) => entry.field === field)) ?
+              'Есть кандидат, но заполнение не предложено (см. предпросмотр)' : 'Не связано ни с одним вопросом'),
+      };
+    });
     return { rows, found, diagnostics: {
       inputs: fields.filter(({ field }) => field.localName === 'input').length,
       textareas: fields.filter(({ field }) => field.localName === 'textarea').length,
@@ -198,8 +215,8 @@
   function report(found, rows) {
     return { found, ambiguous: rows.filter(({ ambiguous }) => ambiguous).length,
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
-      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options }) =>
-        ({ question, answer, fieldLabel, status, confidence, type, options })) };
+      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning }) =>
+        ({ question, answer, fieldLabel, status, confidence, type, options, warning })) };
   }
 
   globalThis.localFieldFiller = {
@@ -216,7 +233,7 @@
     },
     targets(token) {
       return plan?.token === token ? plan.rows.flatMap(({ field, choice }) => field ? [field] :
-        choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ el }) => el) ?? []) : [];
+        choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ targetElement }) => targetElement) ?? []) : [];
     },
     fill(token) {
       if (!plan || plan.token !== token) return null;

@@ -57,5 +57,29 @@
       e.target.setAttribute("aria-checked", "true");
     });
   </script>
+  <!-- Equivalent fixture: no Yandex-specific classes or assumptions about its actual DOM. -->
+  <article>
+    <h3>Автомойка.</h3>
+    <p>Инженер записал для автомойки такой алгоритм:<br>1. Намыль машину<br>2. Смывай пену, пока не станет более-менее чисто<br>3. Суши машину<br>4. Повторяй сушку снова и снова без остановки.</p>
+    <p>Выбери вариант, в котором перечислены все нарушенные свойства алгоритма.</p>
+    <div role="radiogroup" id="carwash">
+      <div><input type="checkbox" id="wash-both" style="display:none"><label for="wash-both">Определённость<br> и результативность</label></div>
+      <div><label><input type="checkbox" id="wash-result" checked style="opacity:0;position:absolute"> Только результативность.</label></div>
+      <div><label for="wash-alone">Только определённость</label><input type="checkbox" id="wash-alone" style="position:absolute;width:1px;height:1px;clip:rect(0px,0px,0px,0px)"></div>
+      <div><label><input type="checkbox" id="wash-mass" style="clip-path:inset(50%);position:absolute"> Массовость и понятность</label></div>
+    </div>
+  </article>
+  <fieldset><legend>Группа без признака одиночного выбора?</legend>
+    <label><input type="checkbox"> Вариант A</label><label><input type="checkbox"> Вариант B</label>
+  </fieldset>
+  <fieldset><legend>Скрытый настоящий radio?</legend>
+    <label><input type="radio" name="hidden-radio" id="hidden-radio" style="display:none"> Да</label>
+    <label><input type="radio" name="hidden-radio" checked> Нет</label>
+  </fieldset>
+  <fieldset><legend>Недоступный вариант?</legend>
+    <input type="checkbox" id="hidden-unbound" style="display:none"><span>Нет связанного label</span>
+    <input type="checkbox" id="hidden-both" style="display:none"><label for="hidden-both" style="display:none">Скрытая подпись</label>
+    <label><input type="checkbox" id="hidden-disabled" style="display:none" disabled> Отключён</label>
+  </fieldset>
 </body>
 </html>

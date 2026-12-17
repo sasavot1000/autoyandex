@@ -39,8 +39,8 @@ const puppeteer = require('puppeteer-core');
     const result = await scan(answers, 'first');
     assert.equal(result.ready, 6, JSON.stringify(result.rows));
     assert.equal(result.ambiguous, 2);
-    assert.equal(result.diagnostics.details.filter(({ shown }) => !shown).length, 1);
-    assert.equal(result.diagnostics.skipped, 5);
+    assert.equal(result.diagnostics.details.filter(({ shown }) => !shown).length, 9);
+    assert.equal(result.diagnostics.skipped, 8);
     assert.deepEqual(await values(), Array(9).fill(''));
     await page.evaluate(() => {
       window.events = [];
@@ -113,6 +113,39 @@ const puppeteer = require('puppeteer-core');
     });
     assert.equal((await scan([selection[1]], 'foreign-radio')).ready, 0);
 
+    const carwash = {
+      question: 'Автомойка. Инженер записал для автомойки такой алгоритм: 1. Намыль машину 2. Смывай пену, пока не станет более-менее чисто 3. Суши машину 4. Повторяй сушку снова и снова без остановки. Выбери вариант, в котором перечислены все нарушенные свойства алгоритма.',
+      type: 'RADIO', answer: '  ОПРЕДЕЛЁННОСТЬ и\nрезультативность! ',
+    };
+    const washState = () => page.$$eval('#carwash input', (nodes) => nodes.map(({ checked }) => checked));
+    const scanWash = await scan([carwash, answers[3]], 'wash');
+    assert.equal(scanWash.ready, 2, JSON.stringify(scanWash.rows));
+    assert.equal(scanWash.rows[0].type, 'CHECKBOX');
+    assert.match(scanWash.rows[0].warning, /JSON: RADIO; DOM: CHECKBOX/);
+    const washDetails = scanWash.diagnostics.details.filter(({ input }) => input?.id.startsWith('wash-'));
+    assert.equal(washDetails.length, 4);
+    assert.ok(washDetails.every(({ shown, reason, input }) => !shown && input.labels[0].shown && /через.*label/.test(reason)));
+    assert.equal(washDetails[0].input.visual.hasRect, false);
+    assert.equal(washDetails[2].input.visual.hasRect, true);
+    assert.deepEqual(await washState(), [false, true, false, false]);
+    assert.equal((await fill('wash')).filled, 2);
+    assert.deepEqual(await washState(), [true, false, false, false]);
+    assert.equal((await scan([{ ...carwash, answer: 'Такого текста нет' }], 'not-found')).ready, 0);
+    assert.equal((await scan([{ ...carwash, question: 'Группа без признака одиночного выбора?', answer: 'Вариант A' }], 'mismatch')).ready, 0);
+    const denied = await scan([{ question: 'Недоступный вариант?', answer: ['Отключён'] }], 'denied');
+    assert.equal(denied.ready, 0);
+    for (const id of ['hidden-unbound', 'hidden-both', 'hidden-disabled']) {
+      const entry = denied.diagnostics.details.find(({ input }) => input?.id === id);
+      assert.ok(entry && !entry.shown);
+      assert.match(entry.reason, /нет|недоступен|отключён/);
+    }
+    assert.equal((await scan([{ question: 'Скрытый настоящий radio?', answer: 'Да' }], 'radio-label')).ready, 1);
+    assert.equal((await fill('radio-label')).filled, 1);
+    assert.equal(await page.$eval('#hidden-radio', (node) => node.checked), true);
+    await scan([carwash], 'label-replaced');
+    await page.$eval('label[for="wash-both"]', (node) => node.replaceWith(node.cloneNode(true)));
+    assert.equal((await fill('label-replaced')).filled, 0);
+
     // Open the closed root only in the test realm, without altering production code.
     const exposePanel = (realm) => realm.evaluate(() => {
       const original = Element.prototype.attachShadow;
@@ -140,6 +173,14 @@ const puppeteer = require('puppeteer-core');
       root.querySelector('#confirm').click();
     });
     assert.equal((await values())[1], 'Из панели');
+    await page.evaluate((answer) => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = JSON.stringify({ answers: [answer] });
+      root.querySelector('#scan').click();
+      if (root.querySelector('#confirm').disabled || !root.querySelector('#results').textContent.includes('JSON: RADIO; DOM: CHECKBOX')) {
+        throw new Error('Expected preserved RADIO hint and mismatch warning');
+      }
+    }, carwash);
     const rect = () => ui(() => {
       const panel = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot.querySelector('.panel');
       const { x, y } = panel.getBoundingClientRect();

@@ -75,14 +75,18 @@
           (Array.isArray(answer) && answer.every((item) => typeof item === 'string' && item.trim())))) {
         throw new Error(`Запись №${index + 1}: нужен непустой question и answer в виде строки или массива непустых строк.`);
       }
-      return { question, answer };
+      const type = typeof item.type === 'string' ? item.type.trim().toUpperCase() : item.type;
+      if (type !== undefined && !['TEXT', 'CHECKBOX', 'RADIO'].includes(type)) {
+        throw new Error(`Запись №${index + 1}: необязательный type должен быть TEXT, CHECKBOX или RADIO.`);
+      }
+      return { question, answer, type };
     });
   }
 
   function render({ rows }) {
-    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options }) => {
+    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning }) => {
       const item = document.createElement('li');
-      item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}\n${status}`;
+      item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
       if (options) {
         const list = document.createElement('ul');
         for (const { label, checked, target, safe } of options) {
@@ -106,9 +110,17 @@
     const heading = document.createElement('p');
     heading.textContent = `DOM: input — ${data.inputs}, textarea — ${data.textareas}, пропущено — ${data.skipped}. Не видно: ${data.details.filter(({ shown }) => !shown).length}. iframe/frame: ${data.frames}, открытые Shadow DOM: ${data.openShadowHosts} (не сканируются).`;
     const list = document.createElement('ul');
-    for (const { index, type, declaredType, placeholder, ariaLabel, context, reason } of data.details) {
+    for (const { index, type, declaredType, placeholder, ariaLabel, context, reason, input } of data.details) {
       const item = document.createElement('li');
       item.textContent = `№${index} ${type}${type.startsWith('input/') && declaredType === null ? ' (без type)' : ''}: ${reason}\nplaceholder: ${placeholder ?? '—'} · aria-label: ${ariaLabel ?? '—'}\nКонтекст: ${context.join(' | ') || '—'}`;
+      if (input) {
+        const yn = (value) => value ? 'да' : 'нет';
+        const visual = (v) => `видим: ${yn(v.shown)}, прямоугольник: ${yn(v.hasRect)} (${Math.round(v.width)}×${Math.round(v.height)}), display=${v.display}, visibility=${v.visibility}, opacity=${v.opacity}, clip=${v.clip}, clip-path=${v.clipPath}, position=${v.position}, offsetParent: ${yn(v.offsetParent)}, pointer-events=${v.pointerEvents}`;
+        item.textContent += `\nname=${JSON.stringify(input.name)}, id=${JSON.stringify(input.id)}, checked: ${yn(input.checked)}, disabled: ${yn(input.disabled)} (эффективно: ${yn(input.effectivelyDisabled)})`;
+        if (input.visual) item.textContent += `\nInput ${visual(input.visual)}`;
+        item.textContent += `\nLabel найден: ${yn(input.labels.length)}`;
+        for (const label of input.labels) item.textContent += `\nLabel «${label.text}»: ${visual(label)}`;
+      }
       list.append(item);
     }
     section.append(heading, list);
