@@ -263,6 +263,50 @@ const puppeteer = require('puppeteer-core');
     });
     assert.deepEqual(await selected(), [false, true, false, true, true, true]);
     assert.equal(await regression.$eval('#students', (field) => field.value), '21');
+    const adjacent = await browser.newPage();
+    adjacent.on('pageerror', (error) => errors.push(error.message));
+    await adjacent.goto(pathToFileURL(resolve(root, 'adjacent-tasks-test.html')).href);
+    const adjacentDom = adjacent.mainFrame().isolatedRealm();
+    await inject(adjacentDom, 2);
+    const scoped = [
+      { question: 'Какие свойства нарушены в алгоритме автомойки?', answer: 'Определённость и понятность' },
+      { question: 'Что должен сделать робот-озеленитель?', answer: ['Проверить влажность'] },
+    ];
+    const adjacentScan = (data) => adjacentDom.evaluate((answers) => localFieldFiller.scan(answers, 'adjacent', true), data);
+    const scopedResult = await adjacentScan(scoped);
+    assert.equal(scopedResult.ready, 2, JSON.stringify(scopedResult.rows));
+    assert.equal(scopedResult.found, 8);
+    assert.equal(scopedResult.diagnostics.inputs, 8);
+    assert.equal(scopedResult.diagnostics.details.length, 8);
+    assert.equal(scopedResult.diagnostics.skipped, 0);
+    for (const row of scopedResult.rows) {
+      assert.equal(row.options.length, 4);
+      assert.equal(row.options.filter(({ target }) => target).length, 1);
+      assert.equal(row.optionMatch, 'Точное');
+    }
+    assert.deepEqual(scopedResult.rows[0].options.map(({ label }) => label),
+      ['Только определённость', 'Определённость и\u00a0понятность', 'Только понятность', 'Дискретность и результативность']);
+    assert.deepEqual(scopedResult.rows[1].options.map(({ label }) => label),
+      ['Полить растения', 'Проверить влажность', 'Убрать сухие листья', 'Выключить датчик']);
+    for (const { input, context } of scopedResult.diagnostics.details) {
+      assert.ok(!context.some((item) => (input.id.startsWith('wash-') ? /озеленитель/i : /автомойк/i).test(item)), context.join(' | '));
+    }
+    const checked = () => adjacent.$$eval('input:checked', (items) => items.map(({ id }) => id));
+    assert.deepEqual(await checked(), ['wash-first']);
+    const wrongTask = await adjacentScan([{ ...scoped[0], answer: 'Проверить влажность' }]);
+    assert.equal(wrongTask.ready, 0);
+    await adjacentScan(scoped);
+    assert.equal((await adjacentDom.evaluate(() => localFieldFiller.fill('adjacent'))).filled, 2);
+    assert.deepEqual(await checked(), ['wash-both', 'robot-second']);
+
+    // A neighboring task can temporarily have only a heading and text (lazy-loaded controls).
+    await adjacent.evaluate(() => {
+      const robot = document.getElementById('robot-task');
+      robot.querySelector('fieldset').remove();
+      document.getElementById('tasks').prepend(robot);
+    });
+    assert.equal((await adjacentScan([scoped[0]])).ready, 1);
+    assert.equal((await adjacentScan([{ ...scoped[0], question: scoped[1].question }])).ready, 0);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

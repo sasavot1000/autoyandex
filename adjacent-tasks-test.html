@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Два соседних задания</title>
+<style>input { position: absolute; opacity: 0; pointer-events: none; }</style>
+<main>
+  <div id="tasks">
+    <section aria-labelledby="wash-heading" id="wash-task">
+      <h2 id="wash-heading">Автомойка</h2>
+      <div><p>Какие свойства нарушены в алгоритме автомойки?</p></div>
+      <div role="radiogroup" aria-label="Варианты ответа">
+        <label role="radio" aria-checked="true"><input name="wash" type="radio" id="wash-first" checked> Только определённость</label>
+        <div role="radio" aria-checked="false"><input name="wash" type="radio" id="wash-both"><label for="wash-both">Определённость и&nbsp;понятность</label></div>
+        <input name="wash" type="radio" id="wash-third"><label role="radio" aria-checked="false" for="wash-third">Только понятность</label>
+        <label><input name="wash" type="radio" id="wash-fourth"><span role="radio" aria-checked="false">Дискретность и результативность</span></label>
+      </div>
+    </section>
+    <section aria-labelledby="robot-heading" id="robot-task">
+      <h2 id="robot-heading">Робот-озеленитель</h2>
+      <div><p>Что должен сделать робот-озеленитель?</p></div>
+      <fieldset><legend>Варианты ответа</legend>
+        <label role="checkbox" aria-checked="false"><input type="checkbox" id="robot-first"> Полить растения</label>
+        <div role="checkbox" aria-checked="false"><label for="robot-second">Проверить влажность</label></div><input type="checkbox" id="robot-second">
+        <label><input type="checkbox" id="robot-third"><span role="checkbox" aria-checked="false">Убрать сухие листья</span></label>
+        <input type="checkbox" id="robot-fourth"><label role="checkbox" aria-checked="false" for="robot-fourth">Выключить датчик</label>
+      </fieldset>
+    </section>
+  </div>
+</main>
+</html>

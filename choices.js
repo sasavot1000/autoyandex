@@ -1,11 +1,26 @@
 (() => {
   if (globalThis.localAnswerChoices) return;
-  const selector = 'input[type="checkbox" i], input[type="radio" i], [role="checkbox"], [role="radio"]';
+  const nativeSelector = 'input[type="checkbox" i], input[type="radio" i]';
+  const roleSelector = '[role="checkbox"], [role="radio"]';
+  const selector = `${nativeSelector}, ${roleSelector}`;
   const semantic = 'fieldset, [role="group"], [role="radiogroup"]';
   const boundary = 'body, html, main, [role="main"]';
   const task = 'article, section, fieldset, [role="group"], [role="radiogroup"]';
   const ignored = 'script, style, template, nav, footer, [hidden], [aria-hidden="true"]';
-  const native = (el) => el.matches('input[type="checkbox" i], input[type="radio" i]');
+  const native = (el) => el.matches(nativeSelector);
+  // A visual ARIA facade around a native option is not a second stateful control.
+  function alias(el) {
+    if (native(el) || !el.matches(roleSelector)) return false;
+    const label = el.closest('label');
+    if (label?.control && native(label.control)) return true;
+    if (el.querySelector(nativeSelector)) return true;
+    // A wrapper can contain a label whose actual input is elsewhere (HTML for/id).
+    return Array.from(el.querySelectorAll('label')).some(({ control }) => control && native(control));
+  }
+  const controls = (root, query) => Array.from(root.querySelectorAll(query)).filter((el) => !alias(el));
+  const taskBoundary = 'article, form, [role="region"], [role="article"], section[aria-label], section[aria-labelledby], section:has(> :is(h1,h2,h3,h4,h5,h6))';
+  const foreignTask = `${taskBoundary}, fieldset, [role="group"], [role="radiogroup"], [role="listitem"]`;
+  const heading = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
   const kind = (el) => (native(el) ? el.type : el.getAttribute('role')).toUpperCase();
   function state(el) {
     if (native(el)) return el.indeterminate ? null : el.checked;
@@ -78,6 +93,10 @@
   function context(first, members, visible, control, limit) {
     const sources = [];
     const memberSet = new Set(members);
+    // Use the nearest task ancestor shared by all options, not the surrounding assignment list.
+    let scope = first.closest(taskBoundary);
+    while (scope && !members.every((el) => scope.contains(el))) scope = scope.parentElement?.closest(taskBoundary);
+    if (scope === first) return sources;
     let branch = first;
     for (let depth = 0; depth < 10; depth++, branch = branch.parentElement) {
       const parent = branch.parentElement;
@@ -86,9 +105,9 @@
         if (parent === limit) break;
         continue;
       }
-      const shared = Array.from(parent.querySelectorAll(control)).some((el) => !memberSet.has(el));
+      const shared = controls(parent, control).some((el) => !memberSet.has(el));
       const isolatedRadioBranch = members.length > 1 && members.every((el) => native(el) && el.type === 'radio' && branch.contains(el)) &&
-        Array.from(branch.querySelectorAll(control)).every((el) => memberSet.has(el));
+        controls(branch, control).every((el) => memberSet.has(el));
       const collected = [];
       for (let node = branch.previousSibling, distance = 0; node && distance < 6; node = node.previousSibling) {
         if (node.nodeType === Node.TEXT_NODE) {
@@ -96,13 +115,17 @@
           collected.unshift(node.textContent.trim());
         } else if (node.nodeType === Node.ELEMENT_NODE) {
           if (node.matches(ignored) || !visible(node)) continue;
-          if (node.matches(control) || node.querySelector(control) ||
-              node.matches('article, fieldset, [role="group"], [role="radiogroup"]') ||
-              (node.matches('label') && node.control && !memberSet.has(node.control))) break;
-          if (node.matches('label')) continue;
+          if ((node.matches(control) && !alias(node)) || controls(node, control).length ||
+              node.matches(foreignTask) || node.querySelector(foreignTask) ||
+              node.querySelectorAll(heading).length > 1) break;
+          const labels = node.matches('label') ? [node] : Array.from(node.querySelectorAll('label'));
+          if (labels.some(({ control: input }) => input && !memberSet.has(input))) break;
+          if (labels.length || alias(node)) continue;
           const value = text(node);
           if (!value) continue;
           collected.unshift(value);
+          // A heading can introduce the local question, but earlier siblings precede that task.
+          if (node.matches(heading)) break;
           const blocks = Array.from(node.querySelectorAll('p, li, legend, h1, h2, h3, h4, div')).slice(-30);
           for (const block of blocks) {
             if (!block.closest(ignored) && visible(block)) sources.push({ text: text(block), shared: shared && !isolatedRadioBranch });
@@ -114,7 +137,9 @@
         sources.push({ text: collected[i], shared: shared && !isolatedRadioBranch },
           { text: collected.slice(i).join('\n'), shared: shared && !isolatedRadioBranch });
       }
-      if (shared || parent === limit || parent.matches('article')) break;
+      const localChoiceContext = scope == null && members.every((el) => el.matches(selector) && parent.contains(el)) &&
+        !parent.matches(semantic) && collected.some((value) => !/^(?:варианты ответа|ответ|options|answer)\s*[:.]?$/iu.test(value));
+      if (shared || parent === limit || parent === scope || localChoiceContext) break;
     }
     return sources.filter(({ text }) => text && text.length <= 2400);
   }
@@ -125,7 +150,7 @@
   }
 
   function groups(normalize, visible, control) {
-    const all = Array.from(document.querySelectorAll(selector));
+    const all = controls(document, selector);
     const radiosByForm = new Map();
     const map = new Map();
     for (const el of all) {
@@ -140,7 +165,7 @@
       if (!root) {
         for (let parent = el.parentElement, depth = 0; parent && depth < 9; parent = parent.parentElement, depth++) {
           if (parent.matches(boundary) || parent.querySelector(semantic)) break;
-          const peers = Array.from(parent.querySelectorAll(selector));
+          const peers = controls(parent, selector);
           if (context(peers[0], peers, visible, control, parent).some(({ shared }) => !shared)) {
             root = parent;
             break;
@@ -156,14 +181,14 @@
     for (const names of radiosByForm.values()) {
       for (const members of names.values()) {
         const first = members[0];
-        const scope = first.closest('article, fieldset, [role="radiogroup"]');
-        if (members.some((el) => el.closest('article, fieldset, [role="radiogroup"]') !== scope)) continue;
+        const scope = first.closest(`${taskBoundary}, fieldset, [role="radiogroup"]`);
+        if (members.some((el) => el.closest(`${taskBoundary}, fieldset, [role="radiogroup"]`) !== scope)) continue;
         let root = first.parentElement;
         while (root && !members.every((el) => root.contains(el))) root = root.parentElement;
         if (!root || root.matches(boundary)) continue;
         const semanticRoot = first.closest(semantic);
         const memberSet = new Set(members);
-        if (semanticRoot?.contains(root) && Array.from(semanticRoot.querySelectorAll(control)).every((el) => memberSet.has(el))) {
+        if (semanticRoot?.contains(root) && controls(semanticRoot, control).every((el) => memberSet.has(el))) {
           root = semanticRoot;
         }
         entries.push([root, members]);
@@ -177,18 +202,18 @@
       const radioGroup = type !== 'RADIO' || (native(first) ? Boolean(first.name) : root.matches('[role="radiogroup"]'));
       const labels = options.map(({ label }) => normalize(label));
       const complete = native(first) && type === 'RADIO' ||
-        Array.from(root.querySelectorAll(selector)).every((el) => members.includes(el));
+        controls(root, selector).every((el) => members.includes(el));
       const valid = homogeneous && radioGroup && complete && labels.every(Boolean) && new Set(labels).size === labels.length &&
         options.every(({ checked }) => checked !== null) && (type !== 'RADIO' || options.filter(({ checked }) => checked).length <= 1);
       const declaredSingle = type === 'CHECKBOX' && native(first) && root.matches('[role="radiogroup"]') &&
-        root.querySelectorAll(selector).length === members.length && options.filter(({ checked }) => checked).length <= 1;
+        controls(root, selector).length === members.length && options.filter(({ checked }) => checked).length <= 1;
       const memberSet = new Set(members);
       const prompts = context(first, members, visible, control).filter(({ shared }) => !shared).map(({ text }) => text);
       for (let scope = root, depth = 0; scope && depth < 6; scope = scope.parentElement, depth++) {
-        if (scope.matches(boundary) || Array.from(scope.querySelectorAll(control)).some((el) => !memberSet.has(el))) break;
+        if (scope.matches(boundary) || controls(scope, control).some((el) => !memberSet.has(el))) break;
         const explicit = explicitPrompt(scope, visible);
         if (explicit) prompts.unshift(explicit);
-        if (scope.matches('article')) break;
+        if (scope.matches(taskBoundary)) break;
       }
       return { root, type, options, valid, declaredSingle, prompts: [...new Set(prompts)] };
     });
@@ -246,5 +271,5 @@
     return same(refreshed(), expected) ? null : 'Группа не сохранила выбранные состояния';
   }
 
-  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual, context };
+  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual, context, alias };
 })();

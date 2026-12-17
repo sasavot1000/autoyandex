@@ -96,15 +96,15 @@
   }
 
   function analyze(answers, diagnostic = false) {
-    const fields = Array.from(document.querySelectorAll(candidates), (field, index) => {
+    const choices = globalThis.localAnswerChoices;
+    const fields = Array.from(document.querySelectorAll(candidates)).filter((field) => !choices?.alias(field)).map((field, index) => {
       const shown = visible(field);
       const unsupported = rejected(field);
       const targetElement = unsupported ? null : textTarget(field);
       const reason = unsupported || (!targetElement ? 'Поле и связанная подпись недоступны для взаимодействия' : '');
-      return { field, index, shown, targetElement, reason, sources: !reason || diagnostic ? describe(field) : [] };
+      return { field, index, shown, targetElement, reason, sources: !field.matches(choices?.selector ?? ':not(*)') && (!reason || diagnostic) ? describe(field) : [] };
     });
     const available = fields.filter(({ reason }) => !reason);
-    const choices = globalThis.localAnswerChoices;
     const groups = choices?.groups(normalize, visible, control) ?? [];
     const rows = answers.map(({ question, answer, type: requestedType }) => {
       const key = normalize(question);
@@ -186,7 +186,7 @@
         shown: option?.inputVisual.shown ?? shown, input,
         placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
         context: [...new Set([...(grouped?.prompts ?? []).map((text) => `вопрос группы: ${text.slice(0, 220)}`),
-          ...sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`)])].slice(0, 8),
+          ...(option ? [] : sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))])].slice(0, 8),
         reason: option ? option.reason || (!grouped ? 'Вариант не связан с группой вопроса' :
           option.viaLabel ? 'Доступен через связанный видимый label' : 'Вариант доступен; см. предпросмотр') :
           reason || (targetElement !== field ? 'Доступен через связанный видимый label' : rows.some((row) => row.field === field) ? 'Готово к заполнению' :
