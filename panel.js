@@ -87,6 +87,7 @@
   const input = get('answers');
   const confirm = get('confirm');
   let token;
+  let previewDiagnostics;
   let opened = false;
   let drag;
 
@@ -143,15 +144,15 @@
   }
 
   function render({ rows }) {
-    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch }) => {
+    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, execution }) => {
       const item = document.createElement('li');
       item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}${optionMatch ? `\nСовпадение варианта: ${optionMatch.toLowerCase()}.` : ''}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
       if (options) {
         const list = document.createElement('ul');
         for (const { label, checked, target, safe } of options) {
           const option = document.createElement('li');
-          option.textContent = `${label || '(нет подписи)'} — ${checked ? 'выбран' : 'не выбран'}` +
-            (confidence === 'Высокая' ? ` → ${target ? 'выбрать / оставить выбранным' : 'не выбирать / снять'}` : '') +
+          option.textContent = `${label || '(нет подписи)'} — ${checked == null ? 'состояние не подтверждено' : checked ? 'выбран' : 'не выбран'}` +
+            (!execution && confidence === 'Высокая' ? ` → ${target ? 'выбрать / оставить выбранным' : 'не выбирать / снять'}` : '') +
             (safe ? '' : ' (недоступен)');
           list.append(option);
         }
@@ -161,13 +162,29 @@
     }));
   }
 
-  function diagnostics(data) {
+  function diagnostics(data, result) {
     const section = get('diagnostic-result');
     section.hidden = !data;
     section.replaceChildren();
     if (!data) return;
     const heading = document.createElement('p');
     heading.textContent = `DOM: input — ${data.inputs}, textarea — ${data.textareas}, пропущено — ${data.skipped}. Не видно: ${data.details.filter(({ shown }) => !shown).length}. iframe/frame: ${data.frames}, открытые Shadow DOM: ${data.openShadowHosts} (не сканируются).`;
+    const reading = make('h3', {}, '1. Обнаружение и чтение');
+    heading.textContent = `Найдено input: ${data.inputs}. Уникальных вариантов: ${data.uniqueOptions}. Групп: ${data.groups.length}. ` + heading.textContent;
+    const groups = make('ul');
+    data.groups.forEach(({ type, options, questions, issues }, index) => {
+      groups.append(make('li', {}, `Группа ${index + 1}: ${type}, вариантов: ${options}. Вопрос из JSON: ${questions.join(' / ') || 'не найден'}.` +
+        (issues.length ? ` Проверка группы: ${issues.join('; ')}.` : '')));
+    });
+    const preparation = make('h3', {}, '2. Подготовка действия');
+    const actions = make('ul');
+    for (const row of result.rows) {
+      actions.append(make('li', {}, `${row.question} — ${row.exactCount == null ? '' : `точных вариантов: ${row.exactCount}. `}` +
+        `Можно выполнить: ${row.prepared ? 'да' : 'нет'}. ${row.execution ? '' : row.status}`));
+    }
+    const execution = make('h3', {}, '3. Выполнение');
+    const outcomes = make('ul');
+    for (const row of result.rows) outcomes.append(make('li', {}, `${row.question} — ${row.execution ?? (result.filled == null && row.prepared ? 'ожидает подтверждения' : 'действие не выполнялось')}.`));
     const list = document.createElement('ul');
     for (const { index, type, declaredType, placeholder, ariaLabel, context, reason, input } of data.details) {
       const item = document.createElement('li');
@@ -182,7 +199,8 @@
       }
       list.append(item);
     }
-    section.append(heading, list);
+    section.append(reading, heading, groups, preparation, actions, execution, outcomes,
+      make('details', {}, make('summary', {}, 'Подробности DOM'), list));
   }
 
   function highlights() {
@@ -209,6 +227,7 @@
     confirm.disabled = true;
     get('results').replaceChildren();
     get('status').textContent = '';
+    previewDiagnostics = undefined;
     diagnostics(null);
     highlights();
   }
@@ -220,7 +239,8 @@
       const scanToken = crypto.randomUUID();
       const result = engine.scan(answers, scanToken, get('diagnostic').checked);
       render(result);
-      diagnostics(result.diagnostics);
+      previewDiagnostics = result.diagnostics;
+      diagnostics(previewDiagnostics, result);
       get('status').textContent = `Доступных элементов: ${result.found}. Сопоставлено: ${result.matched}. Неоднозначно: ${result.ambiguous}. Готово: ${result.ready}.`;
       if (result.ready) token = scanToken;
       else get('status').textContent += ' Если задание загружается, повторите поиск.';
@@ -228,19 +248,25 @@
       highlights();
     } catch (error) { get('status').textContent = error.message || 'Ошибка поиска'; }
   });
-  confirm.addEventListener('click', () => {
+  confirm.addEventListener('click', async () => {
     if (!token) return;
     const id = token;
     token = undefined;
     confirm.disabled = true;
     highlights();
+    input.disabled = get('scan').disabled = true;
+    get('status').textContent = 'Выполняется выбор и проверка состояния…';
     try {
-      const result = engine.fill(id);
+      const result = await engine.fill(id);
+      if (!opened) return;
       if (!result) throw new Error('Предпросмотр устарел. Повторите поиск.');
       render(result);
+      diagnostics(previewDiagnostics, result);
       get('status').textContent = `Заполнено заданий: ${result.filled}. Не заполнено: ${result.rows.length - result.filled}.`;
     } catch {
-      get('status').textContent = 'Не удалось завершить заполнение. Проверьте страницу и повторите поиск.';
+      if (opened) get('status').textContent = 'Не удалось завершить заполнение. Проверьте страницу и повторите поиск.';
+    } finally {
+      input.disabled = get('scan').disabled = false;
     }
   });
 

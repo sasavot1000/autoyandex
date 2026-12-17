@@ -130,6 +130,10 @@
         const prepared = choices.prepare(group, row.answer, normalize, row.requestedType);
         row.warning = prepared.warning || (row.requestedType && row.requestedType !== group.type ? `JSON: ${row.requestedType}; DOM: ${group.type}.` : '');
         row.options = prepared.options.map(({ label, checked, target, safe }) => ({ label, checked, target, safe }));
+        row.exactCount = prepared.options.filter(({ target }) => target).length;
+        const requested = Array.isArray(row.answer) ? row.answer.map(normalize) : [normalize(row.answer)];
+        if (new Set(requested).size === requested.length && requested.every((key) => key &&
+            prepared.options.filter(({ label }) => normalize(label) === key).length === 1)) row.optionMatch = 'Точное';
         if (row.groupMatches.length > 1 || row.matches.length || group.options.some(({ el }) => claims.get(el) > 1)) {
           row.ambiguous = true;
           row.confidence = 'Средняя';
@@ -140,7 +144,6 @@
         } else {
           row.confidence = 'Высокая';
           row.status = 'Готово к подтверждению';
-          row.optionMatch = 'Точное';
           row.choice = { ...group, ...prepared };
         }
         continue;
@@ -195,6 +198,9 @@
       };
     });
     return { rows, found, diagnostics: {
+      uniqueOptions: fields.filter(({ field }) => field.matches(choices?.selector ?? ':not(*)')).length,
+      groups: groups.map((group) => ({ type: group.type, options: group.options.length,
+        questions: rows.filter(({ groupMatches }) => groupMatches.includes(group)).map(({ question }) => question), issues: group.issues })),
       inputs: fields.filter(({ field }) => field.localName === 'input').length,
       textareas: fields.filter(({ field }) => field.localName === 'textarea').length,
       skipped: fields.filter(({ field, reason }) => reason && !choiceOptions.get(field)?.safe).length,
@@ -207,8 +213,9 @@
   function report(found, rows) {
     return { found, ambiguous: rows.filter(({ ambiguous }) => ambiguous).length,
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
-      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch }) =>
-        ({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch })) };
+      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount, choice, field, execution }) =>
+        ({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount,
+          prepared: Boolean(choice || field), execution })) };
   }
 
   globalThis.localFieldFiller = {
@@ -227,7 +234,7 @@
       return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice }) => field ? [targetElement] :
         choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ targetElement }) => targetElement) ?? []) : [];
     },
-    fill(token) {
+    async fill(token) {
       if (!plan || plan.token !== token) return null;
       const { answers, rows, found } = plan;
       plan = undefined;
@@ -237,8 +244,8 @@
       for (const [index, row] of rows.entries()) {
         if (row.choice) {
           const refresh = () => analyze(answers).rows[index].choice;
-          const error = globalThis.localAnswerChoices.apply(row.choice, refresh);
-          if (error) row.status = error;
+          const error = await globalThis.localAnswerChoices.apply(row.choice, refresh);
+          if (error) row.status = row.execution = error;
           else changed.push(row);
           continue;
         }
@@ -246,7 +253,7 @@
         const current = analyze(answers).rows[index];
         const field = row.field;
         if (current.field !== field || current.targetElement !== row.targetElement || current.fieldLabel !== row.fieldLabel || field.value !== row.original) {
-          row.status = 'Пропущено: страница или значение поля изменились';
+          row.status = row.execution = 'Пропущено: страница или значение поля изменились';
           continue;
         }
         const prototype = field.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -263,8 +270,15 @@
           option.el === row.choice.options[i].el && option.checked === row.choice.options[i].target) :
           row.field.isConnected && row.field.value === row.answer) {
           filled++;
-          row.status = 'Заполнено';
-        } else row.status = 'Поле изменило или не сохранило ответ';
+          row.status = row.execution = 'Заполнено; состояние подтверждено';
+        } else row.status = row.execution = 'Поле изменило или не сохранило ответ';
+      }
+      for (const row of rows) {
+        if (!row.choice) continue;
+        const read = globalThis.localAnswerChoices.read;
+        row.options = row.options.map((option, index) => ({ ...option,
+          checked: read(row.choice.options[index].el),
+        }));
       }
       return { ...report(found, rows), filled };
     },

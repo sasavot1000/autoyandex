@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Проверка активации radio через label</title>
+<style>input { position: absolute; opacity: 0; pointer-events: none; }</style>
+<main>
+  <section aria-labelledby="robot">
+    <h2 id="robot">Робот-упаковщик сока</h2>
+    <p>Что должен сделать робот-упаковщик сока?</p>
+    <!-- The controls in this neighboring task are not loaded. -->
+  </section>
+  <section aria-labelledby="task">
+    <h2 id="task">Свойства алгоритма</h2>
+    <p>Какие свойства алгоритма нужно указать?</p>
+    <div role="radiogroup" aria-label="Варианты ответа" id="answers-group">
+      <input type="radio" id="first" checked><label for="first">Определённость</label>
+      <input type="radio" id="second"><label for="second">Результативность</label>
+      <input type="radio" id="third"><label for="third">Дискретность</label>
+      <input type="radio" id="fourth"><label for="fourth">Массовость и&nbsp;понятность</label>
+    </div>
+  </section>
+</main>
+<script>
+  const group = document.getElementById('answers-group');
+  const inputs = [...group.querySelectorAll('input')];
+  let selected = inputs[0];
+  let activatedLabel = null;
+  window.activationLog = [];
+  group.addEventListener('click', ({ target }) => {
+    if (target instanceof HTMLLabelElement) {
+      window.activationLog.push(`label:${target.control.id}`);
+      activatedLabel = target.control;
+    } else if (target instanceof HTMLInputElement) window.activationLog.push(`click:${target.id}`);
+  });
+  group.addEventListener('input', ({ target }) => window.activationLog.push(`input:${target.id}`));
+  group.addEventListener('change', ({ target }) => {
+    window.activationLog.push(`change:${target.id}`);
+    // Simulate site-owned single selection: state is accepted only via the normal label interaction.
+    if (activatedLabel === target) selected = target;
+    activatedLabel = null;
+    queueMicrotask(() => { for (const input of inputs) input.checked = input === selected; });
+  });
+</script>
+</html>

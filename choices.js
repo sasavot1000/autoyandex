@@ -65,8 +65,8 @@
     const labels = Array.from(el.labels ?? []).filter((label) => label.control === el).map((el) => ({
       el, text: text(el), ...visual(el, visible), blocked: Boolean(blocked(el)),
     }));
-    const usableLabels = labels.filter(({ shown, blocked, pointerEvents, text }) =>
-      shown && !blocked && pointerEvents !== 'none' && text);
+    const usableLabels = labels.filter(({ el, shown, blocked, pointerEvents, text }) =>
+      shown && !blocked && !el.closest('a, button, [role="button"]') && pointerEvents !== 'none' && text);
     const proxy = usableLabels[0]?.el;
     const self = inputVisual.shown && inputVisual.pointerEvents !== 'none';
     let reason = '';
@@ -186,11 +186,6 @@
         let root = first.parentElement;
         while (root && !members.every((el) => root.contains(el))) root = root.parentElement;
         if (!root || root.matches(boundary)) continue;
-        const semanticRoot = first.closest(semantic);
-        const memberSet = new Set(members);
-        if (semanticRoot?.contains(root) && controls(semanticRoot, control).every((el) => memberSet.has(el))) {
-          root = semanticRoot;
-        }
         entries.push([root, members]);
       }
     }
@@ -199,12 +194,20 @@
       const type = kind(first);
       const options = members.map((el) => inspect(el, visible));
       const homogeneous = members.every((el) => kind(el) === type && native(el) === native(first));
-      const radioGroup = type !== 'RADIO' || (native(first) ? Boolean(first.name) : root.matches('[role="radiogroup"]'));
+      const explicitRadio = root.matches('[role="radiogroup"]');
+      const namedRadio = native(first) && Boolean(first.name);
+      const radioGroup = type !== 'RADIO' || namedRadio || explicitRadio;
       const labels = options.map(({ label }) => normalize(label));
       const complete = native(first) && type === 'RADIO' ||
         controls(root, selector).every((el) => members.includes(el));
-      const valid = homogeneous && radioGroup && complete && labels.every(Boolean) && new Set(labels).size === labels.length &&
-        options.every(({ checked }) => checked !== null) && (type !== 'RADIO' || options.filter(({ checked }) => checked).length <= 1);
+      const issues = [];
+      if (!homogeneous) issues.push('в группе смешаны разные типы элементов');
+      if (!radioGroup) issues.push('у RADIO нет общего name или явного role="radiogroup"');
+      if (!complete) issues.push('контейнер включает варианты другой группы');
+      if (!labels.every(Boolean)) issues.push('есть вариант без подписи');
+      if (new Set(labels).size !== labels.length) issues.push('есть повторяющиеся подписи');
+      if (options.some(({ checked }) => checked === null)) issues.push('состояние одного из вариантов не определено');
+      if (type === 'RADIO' && options.filter(({ checked }) => checked).length > 1) issues.push('выбрано несколько RADIO одновременно');
       const declaredSingle = type === 'CHECKBOX' && native(first) && root.matches('[role="radiogroup"]') &&
         controls(root, selector).length === members.length && options.filter(({ checked }) => checked).length <= 1;
       const memberSet = new Set(members);
@@ -215,14 +218,14 @@
         if (explicit) prompts.unshift(explicit);
         if (scope.matches(taskBoundary)) break;
       }
-      return { root, type, options, valid, declaredSingle, prompts: [...new Set(prompts)] };
+      return { root, type, options, issues, declaredSingle, prompts: [...new Set(prompts)] };
     });
   }
 
   function prepare(group, answer, normalize, requestedType) {
     const keys = (Array.isArray(answer) ? answer : [answer]).map(normalize);
     const options = group.options.map((option) => ({ ...option, target: keys.includes(normalize(option.label)) }));
-    if (!group.valid) return { options, error: 'Не удалось однозначно проверить подписи, состояние или границы группы' };
+    if (group.issues.length) return { options, error: `Действие не подготовлено: ${group.issues.join('; ')}` };
     const singleCheckbox = requestedType === 'RADIO' && group.type === 'CHECKBOX' && group.declaredSingle;
     const warning = requestedType && requestedType !== group.type ? `JSON: ${requestedType}; DOM: ${group.type}.` : '';
     if (warning && !singleCheckbox) return { options, warning, error:
@@ -243,7 +246,7 @@
     return { options, warning: singleCheckbox ? `${warning} Явный radiogroup: будет выбран ровно один вариант.` : '' };
   }
 
-  function apply(snapshot, refreshed) {
+  async function apply(snapshot, refreshed) {
     const same = (current, expected) => current && !current.error && current.root === snapshot.root &&
       current.type === snapshot.type && current.options.length === snapshot.options.length &&
       current.options.every((item, i) => item.el === snapshot.options[i].el && item.label === snapshot.options[i].label &&
@@ -252,24 +255,23 @@
     if (!same(refreshed(), expected)) return 'Пропущено: группа или состояния вариантов изменились';
     const ordered = Array.from(snapshot.options.entries());
     if (snapshot.declaredSingle) ordered.sort((a, b) => Number(a[1].target) - Number(b[1].target));
-    for (const [i, { el, checked, target }] of ordered) {
+    for (const [i, { checked, target }] of ordered) {
       if (checked === target || (snapshot.type === 'RADIO' && !target)) continue;
       if (!same(refreshed(), expected)) return 'Остановлено: страница изменила группу во время заполнения';
-      if (native(el)) {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked').set.call(el, target);
-        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        if (el.isConnected && state(el) === target) el.dispatchEvent(new Event('change', { bubbles: true }));
-      } else {
-        HTMLElement.prototype.click.call(el);
-      }
+      // Real DOM activation runs browser defaults and click/input/change handlers.
+      // For visually hidden native inputs the reviewed, bound label is the click target.
+      const activator = snapshot.options[i].targetElement;
+      HTMLElement.prototype.click.call(activator);
+      // Let the page process the click and any immediate controlled-state update.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expected[i] = target;
       if (snapshot.type === 'RADIO') {
         expected.fill(false);
         expected[i] = true;
       }
     }
-    return same(refreshed(), expected) ? null : 'Группа не сохранила выбранные состояния';
+    return same(refreshed(), expected) ? null : 'После активации DOM не подтвердил ожидаемый выбор: сайт отменил изменение или изменил группу';
   }
 
-  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual, context, alias };
+  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual, context, alias, read: (el) => el.isConnected ? state(el) : null };
 })();

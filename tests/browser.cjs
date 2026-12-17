@@ -261,6 +261,8 @@ const puppeteer = require('puppeteer-core');
       root.querySelector('#fill-tab').click();
       root.querySelector('#confirm').click();
     });
+    await regression.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelector('#status').textContent.includes('Заполнено заданий: 4'));
     assert.deepEqual(await selected(), [false, true, false, true, true, true]);
     assert.equal(await regression.$eval('#students', (field) => field.value), '21');
     const adjacent = await browser.newPage();
@@ -307,6 +309,51 @@ const puppeteer = require('puppeteer-core');
     });
     assert.equal((await adjacentScan([scoped[0]])).ready, 1);
     assert.equal((await adjacentScan([{ ...scoped[0], question: scoped[1].question }])).ready, 0);
+    // The site owns checked state for these nameless radios, and requires label activation.
+    const activation = await browser.newPage();
+    activation.on('pageerror', (error) => errors.push(error.message));
+    await activation.goto(pathToFileURL(resolve(root, 'radio-activation-test.html')).href);
+    const activationDom = activation.mainFrame().isolatedRealm();
+    await exposePanel(activationDom);
+    await inject(activationDom);
+    const selectionAnswer = { question: 'Какие свойства алгоритма нужно указать?', answer: 'Массовость и понятность' };
+    const stage = await activationDom.evaluate((answer) => localFieldFiller.scan([answer], 'activation', true), selectionAnswer);
+    assert.equal(stage.diagnostics.inputs, 4);
+    assert.equal(stage.diagnostics.uniqueOptions, 4);
+    assert.deepEqual(stage.diagnostics.groups, [{ type: 'RADIO', options: 4, questions: [selectionAnswer.question], issues: [] }]);
+    assert.equal(stage.rows[0].exactCount, 1);
+    assert.equal(stage.ready, 1, JSON.stringify(stage.rows));
+    assert.deepEqual(stage.rows[0].options.map(({ checked }) => checked), [true, false, false, false]);
+    assert.ok(stage.diagnostics.details.every(({ context }) => !context.join(' ').includes('упаковщик')));
+    const selectedRadio = () => activation.$$eval('input:checked', (nodes) => nodes.map(({ id }) => id));
+    const scanInPanel = (answer) => activation.evaluate((data) => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = JSON.stringify({ answers: [data] });
+      root.querySelector('#diagnostic').checked = true;
+      root.querySelector('#scan').click();
+      if (root.querySelector('#confirm').disabled) throw new Error(root.querySelector('#results').textContent);
+    }, answer);
+    const confirmInPanel = () => activation.evaluate(() => Array.from(document.documentElement.children)
+      .find((el) => el.shadowRoot).shadowRoot.querySelector('#confirm').click());
+    const waitForFill = (count) => activation.waitForFunction((n) => Array.from(document.documentElement.children)
+      .find((el) => el.shadowRoot).shadowRoot.querySelector('#status').textContent.includes(`Заполнено заданий: ${n}.`), {}, count);
+    await scanInPanel(selectionAnswer);
+    assert.deepEqual(await selectedRadio(), ['first']);
+    assert.deepEqual(await activation.evaluate(() => window.activationLog), []);
+    await confirmInPanel();
+    await waitForFill(1);
+    assert.deepEqual(await selectedRadio(), ['fourth']);
+    assert.deepEqual(await activation.evaluate(() => window.activationLog), ['label:fourth', 'click:fourth', 'input:fourth', 'change:fourth']);
+    await activation.$eval('label[for="second"]', (label) => label.addEventListener('click', (event) => event.preventDefault()));
+    await scanInPanel({ ...selectionAnswer, answer: 'Результативность' });
+    await confirmInPanel();
+    await waitForFill(0);
+    assert.deepEqual(await selectedRadio(), ['fourth']);
+    await activation.$eval('#answers-group', (group) => group.setAttribute('role', 'group'));
+    const blocked = await activationDom.evaluate((answer) => localFieldFiller.scan([answer], 'blocked', true), selectionAnswer);
+    assert.equal(blocked.rows[0].exactCount, 1);
+    assert.equal(blocked.ready, 0);
+    assert.match(blocked.rows[0].status, /нет общего name/);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }
