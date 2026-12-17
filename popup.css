@@ -8,3 +8,6 @@ button:disabled { opacity: .55; cursor: default; }
 #status, li { overflow-wrap: anywhere; white-space: pre-wrap; }
 #results { max-height: 220px; overflow: auto; padding-left: 24px; }
 li { margin-bottom: 8px; }
+.diagnostic-toggle { margin-top: 6px; }
+#diagnostic-result { border-top: 1px solid #788599; max-height: 220px; overflow: auto; overflow-wrap: anywhere; }
+#diagnostic-result ul { padding-left: 24px; }

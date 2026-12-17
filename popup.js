@@ -3,6 +3,8 @@ const scan = document.getElementById('scan');
 const confirm = document.getElementById('confirm');
 const status = document.getElementById('status');
 const results = document.getElementById('results');
+const diagnostic = document.getElementById('diagnostic');
+const diagnosticResult = document.getElementById('diagnostic-result');
 let pending;
 
 function parseAnswers(source) {
@@ -21,11 +23,26 @@ function parseAnswers(source) {
 }
 
 function render({ rows }) {
-  results.replaceChildren(...rows.map(({ question, answer, fieldLabel, status }) => {
+  results.replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence }) => {
     const item = document.createElement('li');
-    item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\nПоле: ${fieldLabel ?? '—'}\n${status}`;
+    item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\nПоле: ${fieldLabel ?? '—'}\nУверенность: ${confidence}\n${status}`;
     return item;
   }));
+}
+
+function renderDiagnostics(data) {
+  if (!data) return;
+  const summary = document.createElement('p');
+  summary.textContent = `DOM основного документа: input — ${data.inputs}, textarea — ${data.textareas}, пропущено — ${data.skipped}. Не видно: ${data.details.filter(({ shown }) => !shown).length}. Типы: ${[...new Set(data.details.map(({ type }) => type))].join(', ') || '—'}. iframe/frame: ${data.frames}, открытые Shadow DOM: ${data.openShadowHosts} (не сканируются).`;
+  const list = document.createElement('ul');
+  for (const { index, type, declaredType, placeholder, ariaLabel, context, reason } of data.details) {
+    const item = document.createElement('li');
+    const shown = (value) => value ? value.slice(0, 220) : '—';
+    item.textContent = `№${index} ${type}${type.startsWith('input/') && declaredType === null ? ' (без type)' : ''}: ${reason}\nplaceholder: ${shown(placeholder)} · aria-label: ${shown(ariaLabel)}\nКонтекст: ${context.join(' | ') || '—'}`;
+    list.append(item);
+  }
+  diagnosticResult.replaceChildren(summary, list);
+  diagnosticResult.hidden = false;
 }
 
 function reset() {
@@ -33,10 +50,12 @@ function reset() {
   confirm.disabled = true;
   results.replaceChildren();
   status.textContent = '';
+  diagnosticResult.replaceChildren();
+  diagnosticResult.hidden = true;
 }
 
 function setBusy(busy) {
-  input.disabled = scan.disabled = busy;
+  input.disabled = scan.disabled = diagnostic.disabled = busy;
   confirm.disabled = busy || !pending;
 }
 
@@ -47,22 +66,29 @@ scan.addEventListener('click', async () => {
   try { answers = parseAnswers(input.value); }
   catch (error) { status.textContent = error.message; return; }
   setBusy(true);
+  let stage = 'injection';
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab?.id == null) throw new Error('Нет активной вкладки');
     const [{ documentId }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, files: ['content.js'],
     });
+    stage = 'scan';
     const target = { tabId: tab.id, documentIds: [documentId] };
     const token = crypto.randomUUID();
     const [{ result }] = await chrome.scripting.executeScript({
-      target, args: [answers, token], func: (data, id) => globalThis.localFieldFiller.scan(data, id),
+      target, args: [answers, token, diagnostic.checked],
+      func: (data, id, debug) => globalThis.localFieldFiller.scan(data, id, debug),
     });
     render(result);
-    status.textContent = `Доступных полей: ${result.found}. Готово: ${result.ready}. Без однозначного соответствия: ${result.rows.length - result.ready}.`;
+    renderDiagnostics(result.diagnostics);
+    status.textContent = `Доступных полей: ${result.found}. Сопоставлено: ${result.matched}. Неоднозначно: ${result.ambiguous}. Готово: ${result.ready}.` +
+      (result.ready ? '' : ' Если задание ещё загружается, повторите поиск.');
     if (result.ready) pending = { target, token };
   } catch {
-    status.textContent = 'Не удалось прочитать страницу. Откройте обычную веб-страницу или разрешите доступ к локальным файлам в настройках расширения.';
+    status.textContent = stage === 'injection'
+      ? 'Chrome не разрешил доступ к странице. Для file:// включите доступ к локальным файлам в настройках расширения.'
+      : 'Не удалось проанализировать документ. Возможно, вкладка обновилась; повторите поиск.';
   } finally { setBusy(false); }
 });
 

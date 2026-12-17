@@ -11,5 +11,23 @@
     <p>Назовите любое время года.</p>
     <textarea id="season" rows="3"></textarea>
   </section>
+  <h2>Дополнительные сценарии</h2>
+  <article>
+    <h3>Число участников турнира</h3>
+    <div><div><p>Описание алгоритма. Сколько участников покажет система после выполнения алгоритма? Введи число.</p></div></div>
+    <div><div><div><label for="tournament">Ответ:</label><span><input id="tournament" type="number" style="width: 28px"></span></div></div></div>
+  </article>
+  <article><input id="lookup" type="search" placeholder="Какой город ищем?"></article>
+  <article><label for="defaultType">Как зовут героя?</label> <input id="defaultType"></article>
+  <article><p>Как заполнить пару?</p><input id="left"><input id="right"></article>
+  <article><input aria-label="Дублированный вопрос?"></article>
+  <article><input aria-label="Дублированный вопрос?"></article>
+  <article><input hidden><input disabled><input readonly><input type="password"><div contenteditable="true">Редактор</div></article>
+  <article><button id="add" type="button">Показать динамическое поле</button><div id="dynamic"></div></article>
+  <script>
+    document.getElementById('add').addEventListener('click', () => {
+      document.getElementById('dynamic').innerHTML = '<label>Какой ответ появился позже? <input id="late"></label>';
+    });
+  </script>
 </body>
 </html>
