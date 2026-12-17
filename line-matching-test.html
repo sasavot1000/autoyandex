@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Соединение элементов линиями</title>
+<style>
+  [data-matching] { position: relative; display: grid; grid-template-columns: 1fr 1fr; column-gap: 100px; width: min(720px, 95vw); }
+  [data-matching] h1 { grid-column: span 2; }
+  [data-matching-column] > div { display: flex; align-items: center; min-height: 46px; justify-content: space-between; }
+  [data-matching-point] { border: 2px solid #215ac9; background: white; border-radius: 50%; width: 18px; height: 18px; z-index: 1; }
+  [data-matching-point][aria-pressed="true"] { background: #215ac9; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  line { stroke: #215ac9; stroke-width: 2; }
+</style>
+<article data-matching="click" id="matching-task" aria-labelledby="matching-question">
+  <h1 id="matching-question">Соедини блоки с соответствующими действиями</h1>
+  <div data-matching-column="left">
+    <div><span id="block4">Блок 4</span><button type="button" data-matching-point="l4" aria-labelledby="block4" aria-pressed="false"></button></div>
+    <div><span id="block1">Блок 1</span><button type="button" data-matching-point="l1" aria-labelledby="block1" aria-pressed="false"></button></div>
+    <div><span id="block5">Блок 5</span><button type="button" data-matching-point="l5" aria-labelledby="block5" aria-pressed="false"></button></div>
+    <div><span id="block3">Блок 3</span><button type="button" data-matching-point="l3" aria-labelledby="block3" aria-pressed="false"></button></div>
+    <div><span id="block2">Блок 2</span><button type="button" data-matching-point="l2" aria-labelledby="block2" aria-pressed="false"></button></div>
+  </div>
+  <div data-matching-column="right">
+    <div><button type="button" data-matching-point="r1" aria-labelledby="action1"></button><span id="action1">Нагреть раствор и&nbsp;размешать соль</span></div>
+    <div><button type="button" data-matching-point="r2" aria-labelledby="action2"></button><span id="action2">Убрать стакан в тёплое место</span></div>
+    <div><button type="button" data-matching-point="r3" aria-labelledby="action3"></button><span id="action3">Достать выросший кристалл</span></div>
+    <div><button type="button" data-matching-point="r4" aria-labelledby="action4"></button><span id="action4">Насыпать соль в стакан с водой</span></div>
+    <div><button type="button" data-matching-point="r5" aria-labelledby="action5"></button><span id="action5">Опустить в раствор нить с грузиком</span></div>
+  </div>
+  <svg data-matching-links aria-label="Созданные линии"></svg>
+</article>
+<div><label>Сколько блоков в задании? <input id="count"></label></div>
+<fieldset><legend>Какие вещества нужны?</legend><label><input type="checkbox" id="salt"> Соль</label></fieldset>
+<fieldset><legend>Что получится?</legend><label><input type="radio" name="product" id="crystal"> Кристалл</label><label><input type="radio" name="product"> Лёд</label></fieldset>
+<script>
+  const task = document.getElementById('matching-task');
+  const lines = task.querySelector('svg');
+  let selected = null;
+  window.matchingClicks = [];
+  task.addEventListener('click', (event) => {
+    const point = event.target.closest('button[data-matching-point]');
+    if (!point) return;
+    const id = point.dataset.matchingPoint;
+    window.matchingClicks.push(id);
+    if (point.closest('[data-matching-column="left"]')) {
+      selected?.setAttribute('aria-pressed', 'false');
+      selected = point;
+      point.setAttribute('aria-pressed', 'true');
+      return;
+    }
+    if (!selected || window.rejectLine) return;
+    const from = selected.dataset.matchingPoint;
+    if ([...lines.children].some((line) => line.dataset.from === from || line.dataset.to === id)) return;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    const box = task.getBoundingClientRect();
+    for (const [index, button] of [selected, point].entries()) {
+      const rect = button.getBoundingClientRect();
+      line.setAttribute(`x${index + 1}`, rect.x + rect.width / 2 - box.x);
+      line.setAttribute(`y${index + 1}`, rect.y + rect.height / 2 - box.y);
+    }
+    line.dataset.from = from;
+    line.dataset.to = id;
+    lines.append(line);
+    selected.setAttribute('aria-pressed', 'false');
+    selected = null;
+  });
+</script>
+</html>

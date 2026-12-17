@@ -97,6 +97,8 @@
 
   function analyze(answers, diagnostic = false) {
     const choices = globalThis.localAnswerChoices;
+    const matching = globalThis.localFieldMatching;
+    const widgets = matching ? [...document.querySelectorAll(matching.selector)].map((el) => matching.read(el, visible)) : [];
     const fields = Array.from(document.querySelectorAll(candidates)).filter((field) => !choices?.alias(field)).map((field, index) => {
       const shown = visible(field);
       const unsupported = rejected(field);
@@ -108,6 +110,10 @@
     const groups = choices?.groups(normalize, visible, control) ?? [];
     const rows = answers.map(({ question, answer, type: requestedType }) => {
       const key = normalize(question);
+      if (matching?.isAnswer(answer) || (Array.isArray(answer) && answer.some((value) => typeof value !== 'string'))) {
+        return { question, answer, requestedType, matches: [], groupMatches: [], type: 'MATCHING',
+          widgets: widgets.filter((widget) => key && normalize(widget.question) === key), confidence: 'Низкая' };
+      }
       const groupMatches = key ? groups.filter(({ prompts }) => prompts.some((prompt) => exactPrompt(key, prompt))) : [];
       const matches = key ? available.flatMap((candidate) => {
         const match = evidence(key, candidate.sources);
@@ -122,7 +128,30 @@
       }
       for (const { field } of matches) claims.set(field, (claims.get(field) ?? 0) + 1);
     }
+    const widgetClaims = new Map();
+    for (const row of rows) for (const { root } of row.widgets ?? []) widgetClaims.set(root, (widgetClaims.get(root) ?? 0) + 1);
     for (const row of rows) {
+      if (row.type === 'MATCHING') {
+        row.pairs = row.answer.map((pair) => ({ left: pair?.left, right: pair?.right, status: 'Не проверено' }));
+        if (!matching?.isAnswer(row.answer) || (row.requestedType && row.requestedType !== 'MATCHING')) {
+          row.status = 'Для Matching нужен массив пар left/right';
+        } else if (!row.widgets.length) {
+          row.status = 'Не найдено задание с подтверждаемым способом соединения';
+        } else if (row.widgets.length > 1 || widgetClaims.get(row.widgets[0].root) > 1) {
+          row.ambiguous = true;
+          row.status = 'Неоднозначно: несколько заданий или ответов';
+        } else {
+          const widget = row.widgets[0];
+          const prepared = matching.prepare(widget, row.answer, normalize);
+          row.fieldLabel = `${widget.left?.length ?? 0} слева · ${widget.right?.length ?? 0} справа`;
+          row.pairs = prepared.pairs;
+          row.confidence = prepared.error ? 'Средняя' : 'Высокая';
+          row.status = prepared.error || 'Готово к подтверждению';
+          if (prepared.error) row.warning = 'Ни одна пара этого задания не будет выполнена';
+          else row.matching = prepared;
+        }
+        continue;
+      }
       if (row.groupMatches.length) {
         const group = row.groupMatches[0];
         row.type = group.type;
@@ -198,6 +227,8 @@
       };
     });
     return { rows, found, diagnostics: {
+      matchingWidgets: widgets.map((widget) => ({ question: widget.question, left: widget.left?.length ?? 0,
+        right: widget.right?.length ?? 0, links: widget.links?.length ?? 0, error: widget.error })),
       uniqueOptions: fields.filter(({ field }) => field.matches(choices?.selector ?? ':not(*)')).length,
       groups: groups.map((group) => ({ type: group.type, options: group.options.length,
         questions: rows.filter(({ groupMatches }) => groupMatches.includes(group)).map(({ question }) => question), issues: group.issues })),
@@ -213,25 +244,25 @@
   function report(found, rows) {
     return { found, ambiguous: rows.filter(({ ambiguous }) => ambiguous).length,
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
-      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount, choice, field, execution }) =>
+      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount, choice, field, matching, pairs, execution }) =>
         ({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount,
-          prepared: Boolean(choice || field), execution })) };
+          prepared: Boolean(choice || field || matching), pairs: pairs?.map(({ left, right, status }) => ({ left, right, status })), execution })) };
   }
 
   globalThis.localFieldFiller = {
     scan(answers, token, diagnostic) {
       const { found, rows, diagnostics } = analyze(answers, diagnostic);
       clearTimeout(expiry);
-      plan = rows.some(({ field, choice }) => field || choice) ? { token, answers, rows, found } : undefined;
+      plan = rows.some(({ field, choice, matching }) => field || choice || matching) ? { token, answers, rows, found } : undefined;
       if (plan) expiry = setTimeout(() => { plan = undefined; }, 5 * 60 * 1000);
-      return { ...report(found, rows), diagnostics, ready: rows.filter(({ field, choice }) => field || choice).length };
+      return { ...report(found, rows), diagnostics, ready: rows.filter(({ field, choice, matching }) => field || choice || matching).length };
     },
     clear() {
       plan = undefined;
       clearTimeout(expiry);
     },
     targets(token) {
-      return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice }) => field ? [targetElement] :
+      return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice, matching }) => matching ? matching.pairs.flatMap(({ l, r }) => [l.el, r.el]) : field ? [targetElement] :
         choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ targetElement }) => targetElement) ?? []) : [];
     },
     async fill(token) {
@@ -242,6 +273,12 @@
       let filled = 0;
       const changed = [];
       for (const [index, row] of rows.entries()) {
+        if (row.matching) {
+          const error = await globalThis.localFieldMatching.apply(row.matching, visible);
+          row.status = row.execution = error || 'Все линии подтверждены DOM';
+          if (!error) filled++;
+          continue;
+        }
         if (row.choice) {
           const refresh = () => analyze(answers).rows[index].choice;
           const error = await globalThis.localAnswerChoices.apply(row.choice, refresh);

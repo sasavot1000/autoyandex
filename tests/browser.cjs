@@ -13,14 +13,14 @@ const puppeteer = require('puppeteer-core');
     const page = await browser.newPage();
     await page.goto(pathToFileURL(resolve(root, 'test-page.html')).href);
     const dom = page.mainFrame().isolatedRealm();
-    const scripts = ['choices.js', 'content.js', 'panel.js'].map((file) => readFileSync(resolve(root, file), 'utf8'));
+    const scripts = ['choices.js', 'matching.js', 'content.js', 'panel.js'].map((file) => readFileSync(resolve(root, file), 'utf8'));
     const inject = async (realm, count = scripts.length) => {
       for (const script of scripts.slice(0, count)) await realm.evaluate(script);
     };
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-    await inject(dom, 2);
+    await inject(dom, 3);
     const questions = [
       ['Сколько будет 5 умножить на 5?', '25'], ['Столица Франции?', 'Париж'],
       ['Назовите любое время года.', 'Весна'],
@@ -269,7 +269,7 @@ const puppeteer = require('puppeteer-core');
     adjacent.on('pageerror', (error) => errors.push(error.message));
     await adjacent.goto(pathToFileURL(resolve(root, 'adjacent-tasks-test.html')).href);
     const adjacentDom = adjacent.mainFrame().isolatedRealm();
-    await inject(adjacentDom, 2);
+    await inject(adjacentDom, 3);
     const scoped = [
       { question: 'Какие свойства нарушены в алгоритме автомойки?', answer: 'Определённость и понятность' },
       { question: 'Что должен сделать робот-озеленитель?', answer: ['Проверить влажность'] },
@@ -354,6 +354,65 @@ const puppeteer = require('puppeteer-core');
     assert.equal(blocked.rows[0].exactCount, 1);
     assert.equal(blocked.ready, 0);
     assert.match(blocked.rows[0].status, /нет общего name/);
+    const linePage = await browser.newPage();
+    linePage.on('pageerror', (error) => errors.push(error.message));
+    await linePage.goto(pathToFileURL(resolve(root, 'line-matching-test.html')).href);
+    const lineDom = linePage.mainFrame().isolatedRealm();
+    await exposePanel(lineDom);
+    await inject(lineDom);
+    const pairs = {
+      question: 'Соедини блоки с соответствующими действиями', answer: [
+        { left: 'Блок 4', right: 'Нагреть раствор и размешать соль' },
+        { left: 'Блок 1', right: 'Достать выросший кристалл' },
+      ],
+    };
+    const mixedLine = [pairs, { question: 'Сколько блоков в задании?', answer: '5' },
+      { question: 'Какие вещества нужны?', answer: ['Соль'] }, { question: 'Что получится?', answer: 'Кристалл' }];
+    const scanLines = (answers) => lineDom.evaluate((data) => localFieldFiller.scan(data, 'lines', true), answers);
+    const fillLines = () => lineDom.evaluate(() => localFieldFiller.fill('lines'));
+    const links = () => linePage.$$eval('svg line', (items) => items.map(({ dataset }) => [dataset.from, dataset.to]));
+    const stageLines = await scanLines(mixedLine);
+    assert.equal(stageLines.ready, 4, JSON.stringify(stageLines.rows));
+    assert.equal(stageLines.rows[0].fieldLabel, '5 слева · 5 справа');
+    assert.deepEqual(stageLines.rows[0].pairs.map(({ status }) => status), ['Найдено', 'Найдено']);
+    assert.deepEqual(await lineDom.evaluate(() => localFieldFiller.targets('lines').slice(0, 4).map((el) => el.dataset.matchingPoint)),
+      ['l4', 'r1', 'l1', 'r3']);
+    assert.deepEqual(await links(), []);
+    assert.equal((await scanLines([{ ...pairs, answer: [...pairs.answer, { left: 'Нет блока', right: 'Убрать стакан в тёплое место' }] }])).ready, 0);
+    assert.equal((await scanLines([{ ...pairs, answer: [...pairs.answer, pairs.answer[0]] }])).ready, 0);
+    assert.deepEqual(await links(), []);
+    // Duplicate labels may differ by formatting; normalized matches must still be unique.
+    await linePage.$eval('#action2', (el) => { el.dataset.original = el.textContent; el.textContent = 'Нагреть раствор и размешать соль'; });
+    assert.equal((await scanLines([pairs])).ready, 0);
+    await linePage.$eval('#action2', (el) => { el.textContent = el.dataset.original; });
+    await scanLines([pairs]);
+    await linePage.$eval('[data-matching-point="l4"]', (el) => el.replaceWith(el.cloneNode(true)));
+    assert.equal((await fillLines()).filled, 0);
+    assert.deepEqual(await linePage.evaluate(() => window.matchingClicks), []);
+    await linePage.evaluate((answers) => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = JSON.stringify({ answers });
+      root.querySelector('#scan').click();
+      if (root.querySelectorAll('table tbody tr').length !== 2) throw new Error('Missing matching preview');
+      root.querySelector('#confirm').click();
+    }, mixedLine);
+    await linePage.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelector('#status').textContent.includes('Заполнено заданий: 4'));
+    assert.deepEqual(await links(), [['l4', 'r1'], ['l1', 'r3']]);
+    assert.deepEqual(await linePage.evaluate(() => [document.getElementById('count').value,
+      document.getElementById('salt').checked, document.getElementById('crystal').checked]), ['5', true, true]);
+    await scanLines([pairs]);
+    assert.equal((await fillLines()).filled, 1);
+    assert.deepEqual(await linePage.evaluate(() => window.matchingClicks), ['l4', 'r1', 'l1', 'r3']);
+    assert.equal((await scanLines([{ ...pairs, answer: [{ left: 'Блок 4', right: 'Опустить в раствор нить с грузиком' }] }])).ready, 0);
+    await linePage.evaluate(() => { window.rejectLine = true; });
+    await scanLines([{ ...pairs, answer: [{ left: 'Блок 5', right: 'Убрать стакан в тёплое место' },
+      { left: 'Блок 3', right: 'Насыпать соль в стакан с водой' }] }]);
+    const rejectedLines = await fillLines();
+    assert.equal(rejectedLines.filled, 0);
+    assert.match(rejectedLines.rows[0].status, /не подтвердил линию/);
+    assert.deepEqual(await links(), [['l4', 'r1'], ['l1', 'r3']]);
+    assert.deepEqual(await linePage.evaluate(() => window.matchingClicks), ['l4', 'r1', 'l1', 'r3', 'l5', 'r2']);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

@@ -1,5 +1,5 @@
 /* global chrome */
-const scripts = ['choices.js', 'content.js', 'panel.js'];
+const scripts = ['choices.js', 'matching.js', 'content.js', 'panel.js'];
 const key = (id) => `panel:${id}`;
 
 async function inject(tabId) {

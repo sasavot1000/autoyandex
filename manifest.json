@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Заполнение полей",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "minimum_chrome_version": "106",
-  "description": "Локальное заполнение текстовых полей и вариантов ответа с предпросмотром.",
+  "description": "Локальное заполнение текстовых полей, вариантов ответа и соединений с предпросмотром.",
   "permissions": [
     "activeTab",
     "scripting",

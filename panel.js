@@ -22,6 +22,8 @@
     .tabs { display: flex; gap: 6px; padding: 8px 10px 0; }
     .tabs [aria-selected="false"] { background: #e4edfb; color: #192334; }
     #help p { margin: 0 0 8px; }
+    table { width: 100%; border-collapse: collapse; white-space: normal; }
+    th, td { text-align: left; border-bottom: 1px solid #c8d1de; padding: 4px; }
     .actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px; }
     button { padding: 6px 9px; border: 0; border-radius: 6px; background: #164ca6; color: white; font: inherit; cursor: pointer; }
     button:disabled { opacity: .55; cursor: default; }
@@ -47,12 +49,15 @@
 • Если есть поле для свободного ввода, верни ответ строкой, даже если это число.
 • Если нужно выбрать ровно один вариант (radio), верни строку с названием варианта, а не его номер или букву.
 • Если интерфейс или инструкция разрешает выбирать несколько вариантов (checkbox), верни массив строк, даже если подходит только один вариант.
+• Если нужно соединить элементы двух колонок, верни массив объектов {"left":"…","right":"…"}. Дословно перепиши подписи обеих сторон, сохрани исходный порядок левой колонки. Не выдумывай элементы и пропускай задание, если связи нельзя надёжно определить.
 • Для вариантов дословно сохраняй видимые названия, регистр и пунктуацию. Не сокращай их и не выдумывай вариантов.
 • Не добавляй поле "type" или другие поля. Не добавляй объяснения, Markdown, комментарии или тройные обратные кавычки. Используй двойные кавычки и экранируй их внутри строк по правилам JSON.
 • Если текста, скриншота или данных не хватает либо ответ нельзя надёжно определить, пропусти задание. Если не осталось ни одного, верни {"answers":[]}.
 
-Текстовый ответ или один вариант: {"answers":[{"question":"Текст вопроса","answer":"Ответ"}]}
-Несколько вариантов checkbox: {"answers":[{"question":"Текст вопроса","answer":["Вариант 1","Вариант 2"]}]}`;
+Текстовый ответ: {"answers":[{"question":"Сколько участников?","answer":"21"}]}
+Один вариант: {"answers":[{"question":"Выбери столицу Франции","answer":"Париж"}]}
+Несколько вариантов checkbox: {"answers":[{"question":"Отметь подходящие варианты","answer":["Вариант 1","Вариант 2"]}]}
+Соединение: {"answers":[{"question":"Соедини блоки с действиями","answer":[{"left":"Блок 4","right":"Нагреть раствор и размешать соль"}]}]}`;
   root.append(
     make('div', { id: 'marks', 'aria-hidden': 'true' }),
     button({ class: 'compact', hidden: '' }, 'Заполнение полей'),
@@ -73,7 +78,7 @@
         make('section', { id: 'diagnostic-result', 'aria-label': 'Диагностика DOM', hidden: '' })),
       make('main', { id: 'help', role: 'tabpanel', 'aria-labelledby': 'help-tab', hidden: '' },
         make('p', {}, 'Вставьте JSON во вкладку «Заполнение», нажмите «Найти поля», проверьте подсвеченные совпадения и подтвердите изменения.'),
-        make('p', {}, 'TEXT и RADIO: ответ строкой. CHECKBOX: ответ массивом строк. Массив задаёт весь набор отметок.'),
+        make('p', {}, 'TEXT и RADIO: ответ строкой. CHECKBOX: ответ массивом строк. Массив строк задаёт весь набор отметок. Matching: массив объектов left/right.'),
         button({ id: 'copy-prompt' }, 'Скопировать промпт для ИИ'),
         make('p', { id: 'copy-status', role: 'status', 'aria-live': 'polite' }),
         make('label', { for: 'prompt' }, 'Готовый промпт'),
@@ -132,21 +137,28 @@
     return json.answers.map((item, index) => {
       const { question, answer } = item ?? {};
       if (typeof question !== 'string' || !question.trim() || !(typeof answer === 'string' ||
-          (Array.isArray(answer) && answer.every((item) => typeof item === 'string' && item.trim())))) {
-        throw new Error(`Запись №${index + 1}: нужен непустой question и answer в виде строки или массива непустых строк.`);
+          (Array.isArray(answer) && answer.every((item) => typeof item === 'string' && item.trim())) ||
+          globalThis.localFieldMatching?.isAnswer(answer))) {
+        throw new Error(`Запись №${index + 1}: нужен непустой question и answer в виде строки, массива непустых строк или массива пар left/right.`);
       }
       const type = typeof item.type === 'string' ? item.type.trim().toUpperCase() : item.type;
-      if (type !== undefined && !['TEXT', 'CHECKBOX', 'RADIO'].includes(type)) {
-        throw new Error(`Запись №${index + 1}: необязательный type должен быть TEXT, CHECKBOX или RADIO.`);
+      if (type !== undefined && !['TEXT', 'CHECKBOX', 'RADIO', 'MATCHING'].includes(type)) {
+        throw new Error(`Запись №${index + 1}: необязательный type должен быть TEXT, CHECKBOX, RADIO или MATCHING.`);
       }
       return { question, answer, type };
     });
   }
 
   function render({ rows }) {
-    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, execution }) => {
+    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, execution, pairs }) => {
       const item = document.createElement('li');
       item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}${optionMatch ? `\nСовпадение варианта: ${optionMatch.toLowerCase()}.` : ''}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
+      if (pairs) {
+        const header = make('tr', {}, ...['Левый элемент', 'Правый элемент', 'Статус'].map((label) => make('th', { scope: 'col' }, label)));
+        const body = make('tbody', {}, ...pairs.map(({ left, right, status }) =>
+          make('tr', {}, make('td', {}, left ?? '—'), make('td', {}, right ?? '—'), make('td', {}, status))));
+        item.append(make('table', {}, make('thead', {}, header), body));
+      }
       if (options) {
         const list = document.createElement('ul');
         for (const { label, checked, target, safe } of options) {
@@ -176,6 +188,9 @@
       groups.append(make('li', {}, `Группа ${index + 1}: ${type}, вариантов: ${options}. Вопрос из JSON: ${questions.join(' / ') || 'не найден'}.` +
         (issues.length ? ` Проверка группы: ${issues.join('; ')}.` : '')));
     });
+    for (const { question, left, right, links, error } of data.matchingWidgets) {
+      groups.append(make('li', {}, `Matching: ${question || 'вопрос не определён'}. Слева: ${left}, справа: ${right}, линий: ${links}. ${error ?? ''}`));
+    }
     const preparation = make('h3', {}, '2. Подготовка действия');
     const actions = make('ul');
     for (const row of result.rows) {

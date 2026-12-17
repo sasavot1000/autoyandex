@@ -25,7 +25,7 @@ const { runInNewContext } = require('node:vm');
   await routes.update(5, { status: 'complete' });
   assert.equal(injected.length, 0);
   await routes.click({ id: 5 });
-  assert.deepEqual(injected[0], { target: { tabId: 5 }, files: ['choices.js', 'content.js', 'panel.js'] });
+  assert.deepEqual(injected[0], { target: { tabId: 5 }, files: ['choices.js', 'matching.js', 'content.js', 'panel.js'] });
   runInNewContext(worker, { chrome }); // worker restart, session state survives
   await routes.update(5, { status: 'loading' });
   await routes.update(7, { status: 'complete' });
