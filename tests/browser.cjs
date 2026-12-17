@@ -252,7 +252,7 @@ const puppeteer = require('puppeteer-core');
     }, separated);
     await regression.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
       .shadowRoot.querySelector('#copy-status').textContent === 'Промпт скопирован.');
-    assert.match(await newDom.evaluate(() => globalThis.copiedPrompt), /Не добавляй поле "type"/);
+    assert.match(await newDom.evaluate(() => globalThis.copiedPrompt), /Не добавляй "type"/);
     const selected = () => regression.evaluate(() => ['definition', 'both', 'second-no', 'second-yes', 'check-clarity', 'check-definition']
       .map((id) => document.getElementById(id).checked));
     assert.deepEqual(await selected(), [true, false, true, false, false, false]);
@@ -413,6 +413,89 @@ const puppeteer = require('puppeteer-core');
     assert.match(rejectedLines.rows[0].status, /не подтвердил линию/);
     assert.deepEqual(await links(), [['l4', 'r1'], ['l1', 'r3']]);
     assert.deepEqual(await linePage.evaluate(() => window.matchingClicks), ['l4', 'r1', 'l1', 'r3', 'l5', 'r2']);
+    const checkboxLine = await browser.newPage();
+    checkboxLine.on('pageerror', (error) => errors.push(error.message));
+    await checkboxLine.goto(pathToFileURL(resolve(root, 'checkbox-matching-test.html')).href);
+    const checkboxDom = checkboxLine.mainFrame().isolatedRealm();
+    await exposePanel(checkboxDom);
+    await inject(checkboxDom);
+    const fivePairs = {
+      question: 'Соедини каждый шаг с номером блока, которому он соответствует.', answer: [
+        { left: 'Блок 4', right: 'Убрать стакан в тёплое место' },
+        { left: 'Блок 2', right: 'Нагреть раствор и размешать соль' },
+        { left: 'Блок 1', right: 'Достать выросший кристалл' },
+        { left: 'Блок 5', right: 'Насыпать соль в стакан с водой' },
+        { left: 'Блок 3', right: 'Опустить в раствор нить с грузиком' },
+      ],
+    };
+    const scanCheckboxMatching = (data) => checkboxDom.evaluate((answers) => localFieldFiller.scan(answers, 'checkbox-matching', true), data);
+    const fillCheckboxMatching = () => checkboxDom.evaluate(() => localFieldFiller.fill('checkbox-matching'));
+    const mixedCheckbox = [fivePairs, { question: 'Сколько блоков?', answer: '5' },
+      { question: 'Что взять?', answer: ['Воду'] }, { question: 'Какой результат?', answer: 'Кристалл' }];
+    const checkboxStage = await scanCheckboxMatching(mixedCheckbox);
+    assert.equal(checkboxStage.ready, 4, JSON.stringify(checkboxStage.rows));
+    assert.equal(checkboxStage.diagnostics.inputs, 15);
+    assert.equal(checkboxStage.diagnostics.matchingPoints, 10);
+    assert.equal(checkboxStage.found, 15);
+    assert.equal(checkboxStage.diagnostics.uniqueOptions, 4);
+    assert.equal(checkboxStage.diagnostics.groups.length, 2);
+    assert.equal(checkboxStage.diagnostics.details.filter(({ reason }) => reason.includes('Точка Matching')).length, 10);
+    assert.equal(checkboxStage.rows[0].fieldLabel, '5 слева · 5 справа');
+    assert.deepEqual(checkboxStage.rows[0].pairs.map(({ status }) => status), Array(5).fill('Найдено'));
+
+    // Every JSON example displayed in Help is passed through the real panel parser.
+    await checkboxLine.evaluate(() => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      const examples = root.querySelector('#prompt').value.split('Примеры отдельных')[1].split('\n')
+        .filter((line) => line.includes('{"answers"')).map((line) => line.slice(line.indexOf('{')));
+      if (examples.length !== 4) throw new Error('Expected four prompt examples');
+      for (const example of examples) {
+        JSON.parse(example);
+        root.querySelector('#answers').value = example;
+        root.querySelector('#scan').click();
+        if (!root.querySelector('#results').children.length) throw new Error('Parser rejected example: ' + example);
+      }
+      if (root.querySelectorAll('table tbody tr').length !== 2 || root.querySelector('#confirm').disabled) throw new Error('Prompt Matching example not ready');
+    });
+    assert.deepEqual(await checkboxLine.evaluate(() => window.pointEvents), []);
+    await checkboxLine.$eval('#task', (el) => el.removeAttribute('aria-describedby'));
+    const unverified = await scanCheckboxMatching([fivePairs]);
+    assert.equal(unverified.ready, 0);
+    assert.match(unverified.rows[0].status, /инструкция не подтверждает/);
+    assert.equal(unverified.diagnostics.groups.length, 2);
+    await checkboxLine.$eval('#task', (el) => el.setAttribute('aria-describedby', 'gesture'));
+    const state = () => checkboxLine.$$eval('svg line', (edges) => edges.map((edge) => edge.getAttribute('aria-labelledby')));
+    assert.deepEqual(await state(), []);
+    await scanCheckboxMatching(mixedCheckbox);
+    const connected = await fillCheckboxMatching();
+    assert.equal(connected.filled, 4, JSON.stringify(connected.rows));
+    assert.deepEqual(connected.rows[0].pairs.map(({ status }) => status), Array(5).fill('Соединено · подтверждено DOM'));
+    assert.deepEqual(await state(), ['label-left-1 label-right-2', 'label-left-5 label-right-1',
+      'label-left-2 label-right-3', 'label-left-3 label-right-4', 'label-left-4 label-right-5']);
+    assert.deepEqual(await checkboxLine.evaluate(() => [document.getElementById('amount').value,
+      document.getElementById('water').checked, document.getElementById('crystal').checked]), ['5', true, true]);
+    await scanCheckboxMatching([fivePairs]);
+    assert.equal((await fillCheckboxMatching()).filled, 1);
+    assert.equal((await state()).length, 5);
+    assert.equal((await checkboxLine.evaluate(() => window.pointEvents)).length, 10);
+    await checkboxLine.$eval('svg', (el) => el.removeAttribute('aria-label'));
+    const unknownState = await scanCheckboxMatching([fivePairs]);
+    assert.equal(unknownState.ready, 0);
+    assert.match(unknownState.rows[0].status, /нужен адаптер/);
+    assert.equal(unknownState.diagnostics.groups.length, 2);
+    await checkboxLine.evaluate(() => {
+      const svg = document.querySelector('#task svg');
+      svg.setAttribute('aria-label', 'Соединения');
+      svg.replaceChildren();
+      window.pointEvents.length = 0;
+      window.rejectSemanticLink = true;
+    });
+    assert.equal((await scanCheckboxMatching([fivePairs])).ready, 1);
+    const unregistered = await fillCheckboxMatching();
+    assert.equal(unregistered.filled, 0);
+    assert.match(unregistered.rows[0].status, /не подтвердил линию/);
+    assert.deepEqual(await state(), []);
+    assert.deepEqual(await checkboxLine.evaluate(() => window.pointEvents), ['left-1', 'right-2']);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

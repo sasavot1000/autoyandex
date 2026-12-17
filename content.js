@@ -98,7 +98,8 @@
   function analyze(answers, diagnostic = false) {
     const choices = globalThis.localAnswerChoices;
     const matching = globalThis.localFieldMatching;
-    const widgets = matching ? [...document.querySelectorAll(matching.selector)].map((el) => matching.read(el, visible)) : [];
+    const widgets = matching?.discover(visible, answers, normalize) ?? [];
+    const matchingPoints = new Set(widgets.flatMap(({ left, right }) => [...(left ?? []), ...(right ?? [])].map(({ el }) => el)));
     const fields = Array.from(document.querySelectorAll(candidates)).filter((field) => !choices?.alias(field)).map((field, index) => {
       const shown = visible(field);
       const unsupported = rejected(field);
@@ -107,7 +108,7 @@
       return { field, index, shown, targetElement, reason, sources: !field.matches(choices?.selector ?? ':not(*)') && (!reason || diagnostic) ? describe(field) : [] };
     });
     const available = fields.filter(({ reason }) => !reason);
-    const groups = choices?.groups(normalize, visible, control) ?? [];
+    const groups = choices?.groups(normalize, visible, control, matchingPoints) ?? [];
     const rows = answers.map(({ question, answer, type: requestedType }) => {
       const key = normalize(question);
       if (matching?.isAnswer(answer) || (Array.isArray(answer) && answer.some((value) => typeof value !== 'string'))) {
@@ -202,11 +203,13 @@
       }
     }
     const choiceOptions = new Map(groups.flatMap(({ options, prompts }) => options.map((item) => [item.el, { ...item, prompts }])));
-    const found = available.length + [...choiceOptions.values()].filter(({ safe }) => safe).length;
+    const readyMatchingPoints = new Set(widgets.filter(({ error }) => !error)
+      .flatMap(({ left, right }) => [...left, ...right].filter(({ enabled }) => enabled).map(({ el }) => el)));
+    const found = available.length + [...choiceOptions.values()].filter(({ safe }) => safe).length + readyMatchingPoints.size;
     if (!diagnostic) return { rows, found };
     const details = fields.map(({ field, index, reason, sources, shown, targetElement }) => {
       const grouped = choiceOptions.get(field);
-      const option = grouped ?? (field.matches(choices?.selector ?? ':not(*)') ? choices.inspect(field, visible) : null);
+      const option = grouped ?? (!matchingPoints.has(field) && field.matches(choices?.selector ?? ':not(*)') ? choices.inspect(field, visible) : null);
       const input = field.localName === 'input' ? {
         name: field.name, id: field.id, checked: field.checked, disabled: field.disabled,
         effectivelyDisabled: field.matches(':disabled'), visual: option?.inputVisual ?? choices?.visual(field, visible),
@@ -219,7 +222,7 @@
         placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
         context: [...new Set([...(grouped?.prompts ?? []).map((text) => `вопрос группы: ${text.slice(0, 220)}`),
           ...(option ? [] : sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))])].slice(0, 8),
-        reason: option ? option.reason || (!grouped ? 'Вариант не связан с группой вопроса' :
+        reason: matchingPoints.has(field) ? 'Точка Matching, не вариант CHECKBOX' : option ? option.reason || (!grouped ? 'Вариант не связан с группой вопроса' :
           option.viaLabel ? 'Доступен через связанный видимый label' : 'Вариант доступен; см. предпросмотр') :
           reason || (targetElement !== field ? 'Доступен через связанный видимый label' : rows.some((row) => row.field === field) ? 'Готово к заполнению' :
             rows.some(({ matches }) => matches.some((entry) => entry.field === field)) ?
@@ -229,12 +232,13 @@
     return { rows, found, diagnostics: {
       matchingWidgets: widgets.map((widget) => ({ question: widget.question, left: widget.left?.length ?? 0,
         right: widget.right?.length ?? 0, links: widget.links?.length ?? 0, error: widget.error })),
-      uniqueOptions: fields.filter(({ field }) => field.matches(choices?.selector ?? ':not(*)')).length,
+      matchingPoints: matchingPoints.size,
+      uniqueOptions: fields.filter(({ field }) => !matchingPoints.has(field) && field.matches(choices?.selector ?? ':not(*)')).length,
       groups: groups.map((group) => ({ type: group.type, options: group.options.length,
         questions: rows.filter(({ groupMatches }) => groupMatches.includes(group)).map(({ question }) => question), issues: group.issues })),
       inputs: fields.filter(({ field }) => field.localName === 'input').length,
       textareas: fields.filter(({ field }) => field.localName === 'textarea').length,
-      skipped: fields.filter(({ field, reason }) => reason && !choiceOptions.get(field)?.safe).length,
+      skipped: fields.filter(({ field, reason }) => reason && !choiceOptions.get(field)?.safe && !readyMatchingPoints.has(field)).length,
       frames: document.querySelectorAll('iframe, frame').length,
       openShadowHosts: Array.from(document.querySelectorAll('*')).filter((node) => node.shadowRoot).length,
       details,
@@ -262,7 +266,7 @@
       clearTimeout(expiry);
     },
     targets(token) {
-      return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice, matching }) => matching ? matching.pairs.flatMap(({ l, r }) => [l.el, r.el]) : field ? [targetElement] :
+      return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice, matching }) => matching ? matching.pairs.flatMap(({ l, r }) => [l.activator ?? l.el, r.activator ?? r.el]) : field ? [targetElement] :
         choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ targetElement }) => targetElement) ?? []) : [];
     },
     async fill(token) {

@@ -149,8 +149,8 @@
     return references(group) || group.getAttribute('aria-label')?.trim() || text(legend);
   }
 
-  function groups(normalize, visible, control) {
-    const all = controls(document, selector);
+  function groups(normalize, visible, control, excluded = new Set()) {
+    const all = controls(document, selector).filter((el) => !excluded.has(el));
     const radiosByForm = new Map();
     const map = new Map();
     for (const el of all) {
