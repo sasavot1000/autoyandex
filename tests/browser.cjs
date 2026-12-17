@@ -496,6 +496,45 @@ const puppeteer = require('puppeteer-core');
     assert.match(unregistered.rows[0].status, /не подтвердил линию/);
     assert.deepEqual(await state(), []);
     assert.deepEqual(await checkboxLine.evaluate(() => window.pointEvents), ['left-1', 'right-2']);
+    // Regression for a flat CHECKBOX group: plain paragraph and nested columns, no widget data attributes.
+    const nested = await browser.newPage();
+    nested.on('pageerror', (error) => errors.push(error.message));
+    await nested.goto(pathToFileURL(resolve(root, 'nested-matching-test.html')).href);
+    const nestedDom = nested.mainFrame().isolatedRealm();
+    await inject(nestedDom, 3);
+    const scanNested = () => nestedDom.evaluate((data) => localFieldFiller.scan(data, 'nested', true), [fivePairs]);
+    await nested.evaluate(() => { window.detachedSurface = document.querySelector('#task svg'); window.detachedSurface.remove(); });
+    const readOnly = await scanNested();
+    assert.equal(readOnly.ready, 0);
+    assert.equal(readOnly.diagnostics.matchingPoints, 10);
+    assert.equal(readOnly.diagnostics.groups.length, 2);
+    assert.deepEqual(readOnly.rows[0].matchingProgress, { matched: 5, prepared: 0, created: 0 });
+    assert.equal(readOnly.diagnostics.matchingWidgets[0].links, null);
+    assert.deepEqual(await nested.evaluate(() => window.pointEvents), []);
+    await nested.evaluate(() => document.getElementById('board').append(window.detachedSurface));
+    // Establish one line via real browser interactions, independent of the extension.
+    await nested.click('#label-left-1');
+    await nested.click('#label-right-2');
+    const verifiedNested = await scanNested();
+    assert.equal(verifiedNested.ready, 1, JSON.stringify(verifiedNested.rows));
+    assert.equal(verifiedNested.diagnostics.matchingWidgets[0].links, 1);
+    assert.equal(verifiedNested.diagnostics.matchingWidgets[0].labels, 10);
+    assert.equal(verifiedNested.diagnostics.matchingWidgets[0].interaction, 'Два клика по связанным label');
+    assert.deepEqual(verifiedNested.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 0 });
+    assert.equal(verifiedNested.rows[0].pairs[0].status, 'Уже соединено');
+    const nestedFilled = await nestedDom.evaluate(() => localFieldFiller.fill('nested'));
+    assert.equal(nestedFilled.filled, 1, JSON.stringify(nestedFilled.rows));
+    assert.deepEqual(nestedFilled.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 4 });
+    assert.equal(await nested.$$eval('#task line', (edges) => edges.length), 5);
+    assert.equal((await scanNested()).diagnostics.matchingWidgets[0].links, 5);
+    assert.equal(await nested.evaluate(() => window.pointEvents.length), 10);
+    await nested.$eval('#task line', (edge) => { edge.style.display = 'none'; });
+    const invisible = await scanNested();
+    assert.equal(invisible.ready, 0);
+    assert.equal(invisible.diagnostics.matchingWidgets[0].links, null);
+    // Moving unrelated controls into the same scope invalidates geometric inference.
+    await nested.evaluate(() => document.getElementById('board').append(document.createElement('input')));
+    assert.equal((await scanNested()).ready, 0);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

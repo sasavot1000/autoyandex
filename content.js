@@ -99,7 +99,9 @@
     const choices = globalThis.localAnswerChoices;
     const matching = globalThis.localFieldMatching;
     const widgets = matching?.discover(visible, answers, normalize) ?? [];
-    const matchingPoints = new Set(widgets.flatMap(({ left, right }) => [...(left ?? []), ...(right ?? [])].map(({ el }) => el)));
+    const matchingPointSides = new Map(widgets.flatMap((widget) => ['left', 'right'].flatMap((side) =>
+      (widget[side] ?? []).map((point) => [point.el, { side, point, root: widget.root }]))));
+    const matchingPoints = new Set(matchingPointSides.keys());
     const fields = Array.from(document.querySelectorAll(candidates)).filter((field) => !choices?.alias(field)).map((field, index) => {
       const shown = visible(field);
       const unsupported = rejected(field);
@@ -209,9 +211,26 @@
     if (!diagnostic) return { rows, found };
     const details = fields.map(({ field, index, reason, sources, shown, targetElement }) => {
       const grouped = choiceOptions.get(field);
+      const pointInfo = matchingPointSides.get(field);
+      const rectangle = (el) => {
+        if (!el) return null;
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return { x, y, width, height };
+      };
+      const parents = [];
+      if (pointInfo) {
+        for (let el = field.parentElement; el && parents.length < 5; el = el.parentElement) {
+          parents.push(`${el.localName}${el.id ? `#${el.id}` : ''}${el.getAttribute('role') ? `[role=${el.getAttribute('role')}]` : ''}`);
+          if (el === pointInfo.root) break;
+        }
+      }
       const option = grouped ?? (!matchingPoints.has(field) && field.matches(choices?.selector ?? ':not(*)') ? choices.inspect(field, visible) : null);
       const input = field.localName === 'input' ? {
         name: field.name, id: field.id, checked: field.checked, disabled: field.disabled,
+        ...(pointInfo ? { value: field.value, point: { side: pointInfo.side, parents, label: pointInfo.point.label,
+          inputRect: rectangle(field), labelRect: rectangle(pointInfo.point.labelNode ?? pointInfo.point.activator),
+          inlineHandlers: ['onclick', 'onchange', 'oninput', 'onpointerdown', 'onmousedown', 'ontouchstart'].filter((attr) =>
+            field.hasAttribute(attr) || pointInfo.point.activator?.hasAttribute(attr)) } } : {}),
         effectivelyDisabled: field.matches(':disabled'), visual: option?.inputVisual ?? choices?.visual(field, visible),
         labels: (option?.labels ?? Array.from(field.labels ?? [], (label) => ({ text: textOf(label), ...choices.visual(label, visible) })))
           .map(({ el, ...label }) => label),
@@ -231,7 +250,8 @@
     });
     return { rows, found, diagnostics: {
       matchingWidgets: widgets.map((widget) => ({ question: widget.question, left: widget.left?.length ?? 0,
-        right: widget.right?.length ?? 0, links: widget.links?.length ?? 0, error: widget.error })),
+        right: widget.right?.length ?? 0, labels: [...(widget.left ?? []), ...(widget.right ?? [])].filter(({ label }) => label).length,
+        links: widget.links?.length ?? null, interaction: widget.interaction ?? null, error: widget.error })),
       matchingPoints: matchingPoints.size,
       uniqueOptions: fields.filter(({ field }) => !matchingPoints.has(field) && field.matches(choices?.selector ?? ':not(*)')).length,
       groups: groups.map((group) => ({ type: group.type, options: group.options.length,
@@ -250,7 +270,10 @@
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
       rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount, choice, field, matching, pairs, execution }) =>
         ({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch, exactCount,
-          prepared: Boolean(choice || field || matching), pairs: pairs?.map(({ left, right, status }) => ({ left, right, status })), execution })) };
+          prepared: Boolean(choice || field || matching),
+          matchingProgress: pairs ? { matched: pairs.filter(({ found }) => found).length, prepared: matching?.workCount ?? 0,
+            created: pairs.filter(({ status }) => status === 'Соединено · подтверждено DOM').length } : undefined,
+          pairs: pairs?.map(({ left, right, status }) => ({ left, right, status })), execution })) };
   }
 
   globalThis.localFieldFiller = {

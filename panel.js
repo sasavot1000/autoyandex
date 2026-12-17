@@ -188,18 +188,18 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
       groups.append(make('li', {}, `Группа ${index + 1}: ${type}, вариантов: ${options}. Вопрос из JSON: ${questions.join(' / ') || 'не найден'}.` +
         (issues.length ? ` Проверка группы: ${issues.join('; ')}.` : '')));
     });
-    for (const { question, left, right, links, error } of data.matchingWidgets) {
-      groups.append(make('li', {}, `Matching: ${question || 'вопрос не определён'}. Слева: ${left}, справа: ${right}, линий: ${links}. ${error ?? ''}`));
+    for (const { question, left, right, labels, links, interaction, error } of data.matchingWidgets) {
+      groups.append(make('li', {}, `Matching: ${question || 'вопрос не определён'}. Точек слева: ${left}, справа: ${right}, подписей: ${labels}. Существующих соединений: ${links ?? 'не удалось проверить'}. Способ взаимодействия: ${interaction ?? 'не подтверждён'}. ${error ?? ''}`));
     }
     const preparation = make('h3', {}, '2. Подготовка действия');
     const actions = make('ul');
     for (const row of result.rows) {
       actions.append(make('li', {}, `${row.question} — ${row.exactCount == null ? '' : `точных вариантов: ${row.exactCount}. `}` +
-        `Можно выполнить: ${row.prepared ? 'да' : 'нет'}. ${row.execution ? '' : row.status}`));
+        `Можно выполнить: ${row.prepared ? 'да' : 'нет'}. ${row.matchingProgress ? `Сопоставлено пар: ${row.matchingProgress.matched}. Подготовлено новых соединений: ${row.matchingProgress.prepared}. ` : ''}${row.execution ? '' : row.status}`));
     }
     const execution = make('h3', {}, '3. Выполнение');
     const outcomes = make('ul');
-    for (const row of result.rows) outcomes.append(make('li', {}, `${row.question} — ${row.execution ?? (result.filled == null && row.prepared ? 'ожидает подтверждения' : 'действие не выполнялось')}.`));
+    for (const row of result.rows) outcomes.append(make('li', {}, `${row.question} — ${row.execution ?? (result.filled == null && row.prepared ? 'ожидает подтверждения' : 'действие не выполнялось')}.${row.matchingProgress ? ` Создано и подтверждено соединений: ${row.matchingProgress.created}.` : ''}`));
     const list = document.createElement('ul');
     for (const { index, type, declaredType, placeholder, ariaLabel, context, reason, input } of data.details) {
       const item = document.createElement('li');
@@ -208,6 +208,13 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
         const yn = (value) => value ? 'да' : 'нет';
         const visual = (v) => `видим: ${yn(v.shown)}, прямоугольник: ${yn(v.hasRect)} (${Math.round(v.width)}×${Math.round(v.height)}), display=${v.display}, visibility=${v.visibility}, opacity=${v.opacity}, clip=${v.clip}, clip-path=${v.clipPath}, position=${v.position}, offsetParent: ${yn(v.offsetParent)}, pointer-events=${v.pointerEvents}`;
         item.textContent += `\nname=${JSON.stringify(input.name)}, id=${JSON.stringify(input.id)}, checked: ${yn(input.checked)}, disabled: ${yn(input.disabled)} (эффективно: ${yn(input.effectivelyDisabled)})`;
+        if (input.point) {
+          const rect = (value) => value ? [value.x, value.y, value.width, value.height].map(Math.round).join(', ') : '—';
+          const { side, parents, label, inputRect, labelRect, inlineHandlers } = input.point;
+          item.textContent += `\nMatching: ${side === 'left' ? 'слева' : 'справа'}, value=${JSON.stringify(input.value)}, подпись: ${label}. ` +
+            `Предки: ${parents.join(' → ')}. Input (x, y, ширина, высота): ${rect(inputRect)}. Label: ${rect(labelRect)}. ` +
+            `Обработчики в HTML-атрибутах: ${inlineHandlers.join(', ') || 'не видны'} (это не проверка JS-подписок).`;
+        }
         if (input.visual) item.textContent += `\nInput ${visual(input.visual)}`;
         item.textContent += `\nLabel найден: ${yn(input.labels.length)}`;
         for (const label of input.labels) item.textContent += `\nLabel «${label.text}»: ${visual(label)}`;

@@ -15,6 +15,20 @@
     el.getAttribute('aria-label')?.trim() || (el.innerText ?? el.textContent).trim();
   const wait = () => new Promise((resolve) => setTimeout(resolve, 25));
 
+  const scopeBoundary = 'article, section, form, [role="region"], [role="article"]';
+  const pageBoundary = 'html, body, main, [role="main"]';
+  const namedStore = (el) => el.matches('svg[role="group"], svg[role="img"]') &&
+    /^(?:линии(?: соединения)?|соединения|connections|matching lines)$/iu.test(resolveText(refs(el, 'aria-labelledby')) || el.getAttribute('aria-label')?.trim() || '');
+
+  function checkboxPoint(el, visible) {
+    const labels = [...el.labels].filter((label) => label.control === el && visible(label));
+    const labelNode = labels.length === 1 ? labels[0] : null;
+    const activator = labelNode && !labelNode.closest('a, button, [role="button"], [inert], [aria-disabled="true"]') &&
+      getComputedStyle(labelNode).pointerEvents !== 'none' ? labelNode : null;
+    return { el, activator, labelNode, id: el.id, label: labelNode ? accessibleName(labelNode) : '', labelId: labelNode?.id,
+      enabled: Boolean(activator && !el.matches(':disabled, [readonly]') && !el.closest('[inert], [aria-disabled="true"]')) };
+  }
+
   function readCheckboxWidget(root, visible, passiveQuestion = '') {
     if (!root.isConnected || (!passiveQuestion && !root.matches(semanticRoot)) || root.closest(selector)) return null;
     const columns = [...root.children].filter((el) => (passiveQuestion || el.matches('fieldset, [role="group"]')) && el.querySelector(checkbox));
@@ -28,25 +42,21 @@
     const order = columnRects[0].right < columnRects[1].left ? [0, 1] :
       columnRects[1].right < columnRects[0].left ? [1, 0] : null;
     if (!order || Math.max(...columnRects.map(({ top }) => top)) >= Math.min(...columnRects.map(({ bottom }) => bottom))) return null;
-    const stores = [...root.children].filter((el) => el.matches('svg[role="group"], svg[role="img"]') &&
-      /^(?:линии(?: соединения)?|соединения|connections|matching lines)$/iu.test(resolveText(refs(el, 'aria-labelledby')) || el.getAttribute('aria-label')?.trim() || ''));
+    const stores = [...root.children].filter(namedStore);
     const surfaces = [...root.children].filter((el) => el.matches('svg, canvas'));
     if (stores.length !== 1 && (!passiveQuestion || surfaces.length !== 1)) return null;
     const question = passiveQuestion || resolveText(refs(root, 'aria-labelledby'));
     if (!question) return null;
     const store = stores[0] ?? surfaces[0];
-    const toPoint = (el) => {
-      const labels = [...el.labels].filter((label) => label.control === el && visible(label) &&
-        !label.closest('a, button, [role="button"], [inert], [aria-disabled="true"]') && getComputedStyle(label).pointerEvents !== 'none');
-      const activator = labels.length === 1 ? labels[0] : null;
-      const label = activator ? accessibleName(activator) : '';
-      return { el, activator, id: el.id, label, labelId: activator?.id,
-        enabled: Boolean(activator && !el.matches(':disabled, [readonly]') && !el.closest('[inert], [aria-disabled="true"]')) };
-    };
-    const [left, right] = order.map((index) => [...columns[index].querySelectorAll(checkbox)].map(toPoint));
+    const [left, right] = order.map((index) => [...columns[index].querySelectorAll(checkbox)].map((el) => checkboxPoint(el, visible)));
     const widget = { root, question, left, right, store, mode: 'checkbox-labels' };
+    if (passiveQuestion) return { ...widget, error: 'Найдены колонки с точками, но способ взаимодействия или состояние линий не подтверждены; нужен адаптер для этой разметки' };
+    return readCheckboxState(widget, visible);
+  }
+
+  function readCheckboxState(widget, visible) {
+    const { root, left, right, store } = widget;
     const fail = (error) => ({ ...widget, error });
-    if (passiveQuestion) return fail('Найдены колонки с точками, но способ взаимодействия или состояние линий не подтверждены; нужен адаптер для этой разметки');
     const points = [...left, ...right];
     if (points.some(({ id, label, labelId, el, activator }) => !id || !label || !labelId ||
       document.getElementById(id) !== el || document.getElementById(labelId) !== activator) ||
@@ -59,17 +69,54 @@
         !/^click (?:the )?left (?:point|item),? then (?:click )?(?:the )?right (?:point|item)[.!]?$/iu.test(instructions)) {
       return fail('Колонки найдены, но инструкция не подтверждает взаимодействие двумя кликами; автоматические жесты отключены');
     }
+    widget.interaction = 'Два клика по связанным label';
     const links = [...store.children].filter((edge) => !edge.matches('title, desc, defs')).map((edge) => {
       const ids = refs(edge, 'aria-labelledby');
+      const rect = edge.getBoundingClientRect();
+      const drawn = edge.matches('line, path') && visible(edge) && (rect.width > 0 || rect.height > 0);
       return {
-        left: edge.matches('line, path') && ids.length === 2 ? left.find(({ labelId }) => labelId === ids[0])?.id : null,
-        right: edge.matches('line, path') && ids.length === 2 ? right.find(({ labelId }) => labelId === ids[1])?.id : null,
+        left: drawn && ids.length === 2 ? left.find(({ labelId }) => labelId === ids[0])?.id : null,
+        right: drawn && ids.length === 2 ? right.find(({ labelId }) => labelId === ids[1])?.id : null,
       };
     });
     if (links.some(({ left, right }) => !left || !right) || new Set(links.map(({ left }) => left)).size !== links.length ||
         new Set(links.map(({ right }) => right)).size !== links.length) return fail('Линии SVG не указывают однозначно на подписи своих концов');
     if (points.some(({ el }) => el.indeterminate)) return fail('Состояние одной из точек не определено');
     return { ...widget, links, busy: points.filter(({ el }) => el.checked).map(({ id }) => id) };
+  }
+
+  // Read-only discovery for unmarked layouts: exact question plus full coverage
+  // of the checkbox labels by the requested pairs. It needs no SVG/Canvas to classify.
+  function readGeometry(root, anchor, visible, answer, normalize) {
+    if (!root.isConnected || !root.contains(anchor) || root.matches(pageBoundary) ||
+        root.querySelector('input:not([type="checkbox" i]), select, textarea, button, article, section, form, [role="region"]')) return null;
+    const leftKeys = new Set(answer.map(({ left }) => normalize(left)));
+    const rightKeys = new Set(answer.map(({ right }) => normalize(right)));
+    if (answer.length < 2 || leftKeys.size !== answer.length || rightKeys.size !== answer.length ||
+        leftKeys.has('') || rightKeys.has('')) return null;
+    const points = [...root.querySelectorAll(checkbox)].map((el) => checkboxPoint(el, visible));
+    if (points.length !== answer.length * 2 || points.some(({ labelNode }) => !labelNode || !root.contains(labelNode))) return null;
+    const ordered = [...points].sort((a, b) => a.labelNode.getBoundingClientRect().left - b.labelNode.getBoundingClientRect().left);
+    const leftSet = new Set(ordered.slice(0, answer.length));
+    const left = points.filter((point) => leftSet.has(point));
+    const right = points.filter((point) => !leftSet.has(point));
+    const covers = (side, keys) => {
+      const values = new Set(side.map(({ label }) => normalize(label)));
+      return values.size === keys.size && [...values].every((key) => keys.has(key));
+    };
+    if (!covers(left, leftKeys) || !covers(right, rightKeys)) return null;
+    const bounds = (items) => items.map(({ labelNode }) => labelNode.getBoundingClientRect());
+    const l = bounds(left);
+    const r = bounds(right);
+    if ([...l, ...r].some(({ width, height }) => !width || !height) ||
+        Math.max(...l.map(({ right }) => right)) >= Math.min(...r.map(({ left }) => left)) ||
+        Math.max(Math.min(...l.map(({ top }) => top)), Math.min(...r.map(({ top }) => top))) >=
+          Math.min(Math.max(...l.map(({ bottom }) => bottom)), Math.max(...r.map(({ bottom }) => bottom)))) return null;
+    const stores = [...root.querySelectorAll('svg')].filter(namedStore);
+    const widget = { root, question: accessibleName(anchor), anchor, left, right, mode: 'geometry-labels', answer, normalize,
+      store: stores.length === 1 ? stores[0] : null };
+    return widget.store ? readCheckboxState(widget, visible) : { ...widget,
+      error: 'Найдены обе колонки, но нет однозначного DOM-подтверждения линий; автоматическое соединение отключено' };
   }
 
   function discover(visible, answers, normalize) {
@@ -83,9 +130,25 @@
       const rows = answers.filter(({ question: key, answer }) => isAnswer(answer) && question && normalize(key) === normalize(question));
       if (!rows.length) continue;
       const candidate = readCheckboxWidget(root, visible, question);
-      if (candidate && rows.some(({ answer }) => answer.some(({ left, right }) =>
+      if (candidate && rows.some(({ answer }) => answer.every(({ left, right }) =>
         candidate.left.some(({ label }) => normalize(label) === normalize(left)) &&
         candidate.right.some(({ label }) => normalize(label) === normalize(right))))) passive.push(candidate);
+    }
+    for (const { question, answer } of answers.filter(({ answer }) => isAnswer(answer))) {
+      const key = normalize(question);
+      if (!key) continue;
+      const anchors = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,legend,[role="heading"],span,div')].filter((el) =>
+        el.textContent.length <= 1200 && normalize(el.textContent) === key && !el.querySelector('input, button, label') && visible(el) &&
+        ![...el.children].some((child) => normalize(child.textContent) === key && visible(child)));
+      for (const anchor of anchors) {
+        if ([...known, ...passive.map(({ root }) => root)].some((root) => root.contains(anchor))) continue;
+        for (let root = anchor.parentElement, depth = 0; root && depth < 8 && !root.matches(pageBoundary); root = root.parentElement, depth++) {
+          if ([...known, ...passive.map((widget) => widget.root)].some((other) => root.contains(other))) break;
+          const candidate = readGeometry(root, anchor, visible, answer, normalize);
+          if (candidate) { passive.push(candidate); break; }
+          if (root.matches(scopeBoundary)) break;
+        }
+      }
     }
     return [...explicit, ...semantic, ...passive];
   }
@@ -119,15 +182,18 @@
         new Set(links.map((link) => link.left)).size !== links.length || new Set(links.map((link) => link.right)).size !== links.length) {
       return fail('Нельзя однозначно прочитать существующие линии');
     }
-    return { root, question, left, right, links, busy, store: stores[0] };
+    return { root, question, left, right, links, busy, store: stores[0], interaction: 'Два клика по кнопкам' };
   }
 
   function prepare(widget, answer, normalize) {
-    if (widget.error) return { error: widget.error, pairs: answer.map((pair) => ({ ...pair, status: 'Не проверено' })) };
+    if (widget.error) return { error: widget.error, pairs: answer.map((pair) => {
+      const found = ['left', 'right'].every((side) => widget[side]?.filter(({ label }) => normalize(label) === normalize(pair[side])).length === 1);
+      return { ...pair, found, status: found ? 'Точки найдены; действие не подтверждено' : 'Не найдено однозначно' };
+    }) };
     const pairs = answer.map(({ left, right }) => {
       const l = widget.left.filter(({ label }) => normalize(label) === normalize(left));
       const r = widget.right.filter(({ label }) => normalize(label) === normalize(right));
-      const pair = { left, right, l: l[0], r: r[0], status: 'Найдено' };
+      const pair = { left, right, l: l[0], r: r[0], found: l.length === 1 && r.length === 1, status: 'Найдено' };
       if (!normalize(left) || !normalize(right) || l.length !== 1 || r.length !== 1) pair.status = 'Нет точного или однозначного совпадения';
       else {
         const related = widget.links.filter((link) => link.left === pair.l.id || link.right === pair.r.id);
@@ -144,7 +210,7 @@
     }
     const error = widget.busy.length ? 'В задании уже начато незавершённое соединение' :
       pairs.some(({ status }) => !['Найдено', 'Уже соединено'].includes(status)) ? 'Не все пары однозначны и доступны. Задание пропущено целиком.' : '';
-    return { ...widget, pairs, error };
+    return { ...widget, pairs, error, workCount: error ? 0 : pairs.filter(({ status }) => status === 'Найдено').length };
   }
 
   const linkKey = ({ left, right }) => JSON.stringify([left, right]);
@@ -158,8 +224,8 @@
           (linked || point.enabled === original.enabled);
       })) && state.links.length === links.length && state.links.every((link) => links.includes(linkKey(link))) &&
       state.busy.length === active.length && state.busy.every((id) => active.includes(id));
-    const current = () => plan.mode === 'checkbox-labels' ?
-      readCheckboxWidget(plan.root, visible) ?? { error: 'Виджет изменился' } : read(plan.root, visible);
+    const current = () => (plan.mode === 'geometry-labels' ? readGeometry(plan.root, plan.anchor, visible, plan.answer, plan.normalize) :
+      plan.mode === 'checkbox-labels' ? readCheckboxWidget(plan.root, visible) : read(plan.root, visible)) ?? { error: 'Виджет изменился' };
     const click = (point) => HTMLElement.prototype.click.call(point.activator ?? point.el);
     for (const pair of plan.pairs) {
       if (!same(current(), expected)) return 'Задание или его линии изменились. Повторите поиск.';

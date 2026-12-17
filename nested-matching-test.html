@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Matching с вложенными колонками без маркеров</title>
+<style>
+  #board { display: grid; grid-template-columns: minmax(120px, 230px) minmax(230px, 340px); gap: 8px 90px; position: relative; max-width: 760px; }
+  #numeric-column { grid-column: 1; grid-row: 1; }
+  #action-column { grid-column: 2; grid-row: 1; }
+  #task label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+  #task input { position: absolute; opacity: 0; pointer-events: none; }
+  #task label::before { content: ''; width: 14px; height: 14px; border: 2px solid #2361c5; border-radius: 50%; }
+  #task label:has(input:checked)::before { background: #2361c5; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  line { stroke: #2361c5; stroke-width: 2; }
+</style>
+<div id="task" aria-describedby="gesture">
+  <p id="question">Соедини каждый шаг с номером блока, которому он соответствует.</p>
+  <p id="gesture">Нажмите на точку слева, затем на точку справа.</p>
+  <div id="board" role="group">
+  <!-- Right column intentionally comes first in DOM order. -->
+  <div id="action-column"></div>
+  <div id="numeric-column"></div>
+  <svg role="group" aria-label="Соединения"></svg>
+  </div>
+</div>
+<p><label>Сколько блоков? <input id="amount"></label></p>
+<fieldset><legend>Что взять?</legend><label><input type="checkbox" id="water"> Воду</label><label><input type="checkbox"> Сахар</label></fieldset>
+<fieldset><legend>Какой результат?</legend><label><input type="radio" name="result" id="crystal"> Кристалл</label><label><input type="radio" name="result"> Пар</label></fieldset>
+<script>
+  const task = document.getElementById('task');
+  const surface = task.querySelector('svg');
+  const numbers = ['Блок 4', 'Блок 1', 'Блок 5', 'Блок 3', 'Блок 2'];
+  const actions = ['Нагреть раствор и\u00a0размешать соль', 'Убрать стакан в тёплое место', 'Достать выросший кристалл',
+    'Насыпать соль в стакан с водой', 'Опустить в раствор нить с грузиком'];
+  function add(col, values, prefix) {
+    const root = document.getElementById(col);
+    values.forEach((text, index) => {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = prefix + (index + 1);
+      label.id = `label-${input.id}`;
+      label.append(input, text);
+      root.append(label);
+    });
+  }
+  add('numeric-column', numbers, 'left-');
+  add('action-column', actions, 'right-');
+  window.pointEvents = [];
+  let selected;
+  task.addEventListener('change', (event) => {
+    const target = event.target;
+    window.pointEvents.push(target.id);
+    if (target.closest('#numeric-column')) {
+      if (selected && selected !== target) selected.checked = false;
+      selected = target.checked ? target : null;
+      return;
+    }
+    target.checked = false;
+    if (!selected || window.rejectSemanticLink) return;
+    const from = selected.labels[0];
+    const to = target.labels[0];
+    const area = document.getElementById('board').getBoundingClientRect();
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    [from, to].forEach((label, i) => {
+      const bounds = label.getBoundingClientRect();
+      line.setAttribute(`x${i + 1}`, (i ? bounds.left : bounds.right) - area.left);
+      line.setAttribute(`y${i + 1}`, bounds.top + bounds.height / 2 - area.top);
+    });
+    line.setAttribute('aria-labelledby', `${from.id} ${to.id}`);
+    surface.append(line);
+    selected.checked = false;
+    selected = null;
+  });
+</script>
+</html>
