@@ -4,13 +4,11 @@
   let plan;
   let expiry;
   const normalize = (text) => text.normalize('NFKC').toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    .replace(/[\u200B\uFEFF]/gu, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const textOf = (element) => (element.innerText ?? element.textContent ?? '').trim();
   const control = 'input:not([type="hidden" i]), textarea, select, [contenteditable]:not([contenteditable="false" i]), [role="textbox"], [role="checkbox"], [role="radio"]';
   const candidates = `input, ${control}`;
   const supported = new Set(['text', 'number', 'search']);
-  const boundary = 'body, html, main, [role="main"]';
-  const ignored = 'script, style, template, nav, footer, [hidden], [aria-hidden="true"]';
   const typeOf = (field) => field.localName === 'input' ? `input/${field.type}` : field.localName;
 
   function visible(element) {
@@ -30,8 +28,18 @@
     if (field.matches(':disabled, [readonly]') || field.closest('[aria-disabled="true"], [aria-readonly="true"], [inert]')) {
       return 'Поле отключено, только для чтения или находится в неактивном блоке';
     }
-    if (getComputedStyle(field).pointerEvents === 'none') return 'Взаимодействие отключено (pointer-events)';
     return '';
+  }
+
+  function textTarget(field) {
+    if (visible(field) && getComputedStyle(field).pointerEvents !== 'none') return field;
+    // Transparent text editors can still be focused via their real label. A display:none
+    // text input cannot be focused that way and is not treated as an editor.
+    const rect = field.getBoundingClientRect();
+    if (!rect.width || !rect.height || getComputedStyle(field).visibility !== 'visible') return null;
+    return Array.from(field.labels ?? []).find((label) => label.control === field && visible(label) &&
+      !label.closest('[inert], [aria-disabled="true"], [aria-readonly="true"]') &&
+      getComputedStyle(label).pointerEvents !== 'none' && textOf(label)) ?? null;
   }
 
   function describe(field) {
@@ -52,33 +60,16 @@
       add(field.getAttribute(attribute), attribute, ['name', 'id'].includes(attribute) ? 55 : 94);
     }
 
-    // Inspect preceding branches along the field's ancestor path, never the entire page.
-    // A nearby “Ответ:” is evidence, but does not prevent looking one level higher.
-    let branch = field;
-    for (let depth = 0; depth < 8; depth++, branch = branch.parentElement) {
-      const group = branch.parentElement;
-      if (!group || group.matches(boundary) || branch.matches('article, fieldset, [role="group"]')) break;
-      const shared = group.querySelectorAll(control).length > 1;
-      let distance = 0;
-      for (let sibling = branch.previousSibling; sibling && distance < 5; sibling = sibling.previousSibling) {
-        if (sibling.nodeType === Node.TEXT_NODE) {
-          if (!sibling.textContent.trim()) continue;
-          add(sibling.textContent.trim(), 'текст перед полем', 90 - depth - distance, shared);
-        } else if (sibling.nodeType === Node.ELEMENT_NODE) {
-          if (sibling.matches(control) || sibling.querySelector(control)) break;
-          if (sibling.matches(ignored) || !visible(sibling)) continue;
-          const score = 90 - depth - distance;
-          add(textOf(sibling), 'блок перед полем', score, shared);
-          const blocks = sibling.querySelectorAll('p, li, legend, h1, h2, h3, h4, div');
-          for (const block of Array.from(blocks).slice(-30)) {
-            if (!block.closest(ignored) && visible(block)) add(textOf(block), 'текст внутри соседнего блока', score, shared);
-          }
-        } else continue;
-        distance++;
-      }
-      if (group.matches('article, fieldset, [role="group"]') || shared) break;
-    }
+    const context = globalThis.localAnswerChoices?.context(field, [field], visible, control) ?? [];
+    for (const entry of context) add(entry.text, 'текст задания перед полем', 88, entry.shared);
     return sources;
+  }
+
+  function exactPrompt(key, raw) {
+    if (normalize(raw) === key) return true;
+    if (key.length < 12) return false;
+    const pieces = raw.normalize('NFKC').split(/(?<=[.!?…。！？])\s+|\n+/u).map(normalize).filter(Boolean);
+    return pieces.some((_, i) => [1, 2, 3, 4, 5, 6].some((count) => pieces.slice(i, i + count).join(' ') === key));
   }
 
   function evidence(key, sources) {
@@ -88,11 +79,7 @@
       let score = 0;
       if (text === key) score = source.score;
       else if (key.length >= 18 && ` ${text} `.includes(` ${key} `)) {
-        // Exact phrase at sentence boundaries can be part of a longer description.
-        const sentences = source.text.split(/(?<=[.!?])\s+|\n+/).map(normalize).filter(Boolean);
-        const boundaryMatch = sentences.some((_, index) => [1, 2, 3, 4].some((count) =>
-          sentences.slice(index, index + count).join(' ') === key));
-        score = boundaryMatch ? source.score - 2 : Math.min(source.score, 69);
+        score = exactPrompt(key, source.text) ? source.score - 2 : Math.min(source.score, 69);
       }
       if (source.shared) score = Math.min(score, 69);
       if (score > (best?.score ?? 0)) best = { ...source, score };
@@ -111,15 +98,17 @@
   function analyze(answers, diagnostic = false) {
     const fields = Array.from(document.querySelectorAll(candidates), (field, index) => {
       const shown = visible(field);
-      const reason = [rejected(field), !shown && 'Не видно'].filter(Boolean).join('; ');
-      return { field, index, shown, reason, sources: !reason || diagnostic ? describe(field) : [] };
+      const unsupported = rejected(field);
+      const targetElement = unsupported ? null : textTarget(field);
+      const reason = unsupported || (!targetElement ? 'Поле и связанная подпись недоступны для взаимодействия' : '');
+      return { field, index, shown, targetElement, reason, sources: !reason || diagnostic ? describe(field) : [] };
     });
     const available = fields.filter(({ reason }) => !reason);
     const choices = globalThis.localAnswerChoices;
-    const groups = choices?.groups(normalize, visible) ?? [];
+    const groups = choices?.groups(normalize, visible, control) ?? [];
     const rows = answers.map(({ question, answer, type: requestedType }) => {
       const key = normalize(question);
-      const groupMatches = key ? groups.filter(({ prompts }) => prompts.some((prompt) => normalize(prompt) === key)) : [];
+      const groupMatches = key ? groups.filter(({ prompts }) => prompts.some((prompt) => exactPrompt(key, prompt))) : [];
       const matches = key ? available.flatMap((candidate) => {
         const match = evidence(key, candidate.sources);
         return match?.score >= 55 ? [{ ...candidate, match }] : [];
@@ -150,7 +139,8 @@
           row.status = prepared.error;
         } else {
           row.confidence = 'Высокая';
-          row.status = 'Готово к заполнению';
+          row.status = 'Готово к подтверждению';
+          row.optionMatch = 'Точное';
           row.choice = { ...group, ...prepared };
         }
         continue;
@@ -158,7 +148,7 @@
       if (!row.matches.length) continue;
       row.type = 'TEXT';
       row.fieldLabel = row.matches.map(({ index, field }) => `№${index + 1} (${typeOf(field)})`).join(', ');
-      const { field, match } = row.matches[0];
+      const { field, match, targetElement } = row.matches[0];
       if (row.matches.length > 1 || claims.get(field) > 1 || match.shared) {
         row.confidence = 'Средняя';
         row.ambiguous = true;
@@ -173,15 +163,16 @@
         } else if (typeof row.answer !== 'string' || !compatible(field, row.answer)) row.status = 'Формат ответа не подходит этому полю';
         else {
           row.field = field;
+          row.targetElement = targetElement;
           row.original = field.value;
           row.status = 'Готово к заполнению';
         }
       }
     }
-    const choiceOptions = new Map(groups.flatMap(({ options }) => options.map((item) => [item.el, item])));
+    const choiceOptions = new Map(groups.flatMap(({ options, prompts }) => options.map((item) => [item.el, { ...item, prompts }])));
     const found = available.length + [...choiceOptions.values()].filter(({ safe }) => safe).length;
     if (!diagnostic) return { rows, found };
-    const details = fields.map(({ field, index, reason, sources, shown }) => {
+    const details = fields.map(({ field, index, reason, sources, shown, targetElement }) => {
       const grouped = choiceOptions.get(field);
       const option = grouped ?? (field.matches(choices?.selector ?? ':not(*)') ? choices.inspect(field, visible) : null);
       const input = field.localName === 'input' ? {
@@ -194,10 +185,11 @@
         index: index + 1, type: typeOf(field), declaredType: field.getAttribute('type'),
         shown: option?.inputVisual.shown ?? shown, input,
         placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
-        context: [...new Set(sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))].slice(0, 8),
+        context: [...new Set([...(grouped?.prompts ?? []).map((text) => `вопрос группы: ${text.slice(0, 220)}`),
+          ...sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`)])].slice(0, 8),
         reason: option ? option.reason || (!grouped ? 'Вариант не связан с группой вопроса' :
           option.viaLabel ? 'Доступен через связанный видимый label' : 'Вариант доступен; см. предпросмотр') :
-          reason || (rows.some((row) => row.field === field) ? 'Готово к заполнению' :
+          reason || (targetElement !== field ? 'Доступен через связанный видимый label' : rows.some((row) => row.field === field) ? 'Готово к заполнению' :
             rows.some(({ matches }) => matches.some((entry) => entry.field === field)) ?
               'Есть кандидат, но заполнение не предложено (см. предпросмотр)' : 'Не связано ни с одним вопросом'),
       };
@@ -215,8 +207,8 @@
   function report(found, rows) {
     return { found, ambiguous: rows.filter(({ ambiguous }) => ambiguous).length,
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
-      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning }) =>
-        ({ question, answer, fieldLabel, status, confidence, type, options, warning })) };
+      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch }) =>
+        ({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch })) };
   }
 
   globalThis.localFieldFiller = {
@@ -232,7 +224,7 @@
       clearTimeout(expiry);
     },
     targets(token) {
-      return plan?.token === token ? plan.rows.flatMap(({ field, choice }) => field ? [field] :
+      return plan?.token === token ? plan.rows.flatMap(({ field, targetElement, choice }) => field ? [targetElement] :
         choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ targetElement }) => targetElement) ?? []) : [];
     },
     fill(token) {
@@ -253,14 +245,14 @@
         if (!row.field) continue;
         const current = analyze(answers).rows[index];
         const field = row.field;
-        if (current.field !== field || current.fieldLabel !== row.fieldLabel || field.value !== row.original) {
+        if (current.field !== field || current.targetElement !== row.targetElement || current.fieldLabel !== row.fieldLabel || field.value !== row.original) {
           row.status = 'Пропущено: страница или значение поля изменились';
           continue;
         }
         const prototype = field.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, row.answer);
         field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        if (field.isConnected && field.value === row.answer && !rejected(field) && visible(field)) {
+        if (field.isConnected && field.value === row.answer && !rejected(field) && textTarget(field) === row.targetElement) {
           field.dispatchEvent(new Event('change', { bubbles: true }));
         }
         changed.push(row);

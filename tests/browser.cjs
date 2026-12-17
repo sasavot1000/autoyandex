@@ -215,6 +215,54 @@ const puppeteer = require('puppeteer-core');
     await exposePanel(dom);
     await inject(dom);
     assert.equal(await panels(), 1);
+    // Regression: caption-only radiogroup, nested distant question, and identical labels in separate forms.
+    const regression = await browser.newPage();
+    regression.on('pageerror', (error) => errors.push(error.message));
+    await regression.goto(pathToFileURL(resolve(root, 'matching-test.html')).href);
+    const newDom = regression.mainFrame().isolatedRealm();
+    await exposePanel(newDom);
+    await newDom.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        async writeText(text) { globalThis.copiedPrompt = text; },
+      } });
+    });
+    await inject(newDom);
+    const radioQuestion = 'Выбери вариант, в котором перечислены все нарушенные свойства алгоритма.';
+    const separated = [
+      { question: radioQuestion, answer: 'Определённость и понятность' },
+      { question: 'Какие свойства сохранены?', answer: 'ОПРЕДЕЛЁННОСТЬ и\nпонятность' },
+      { question: 'Сколько учеников пришло?', answer: '21' },
+      { question: 'Отметь подходящие свойства.', answer: ['Понятность', 'Определённость'] },
+      { question: 'Повторяющийся вопрос?', answer: 'Да' },
+    ];
+    const separatedResult = await newDom.evaluate((data) => localFieldFiller.scan(data, 'regression', true), separated);
+    assert.equal(separatedResult.ready, 4, JSON.stringify(separatedResult.rows));
+    assert.equal(separatedResult.ambiguous, 1);
+    assert.equal(separatedResult.rows[0].options.length, 4);
+    assert.equal(separatedResult.rows[0].optionMatch, 'Точное');
+    assert.deepEqual(await newDom.evaluate(() => localFieldFiller.targets('regression').slice(0, 2).map((node) => node.localName)), ['label', 'label']);
+    await regression.evaluate((data) => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = JSON.stringify({ answers: data });
+      root.querySelector('#scan').click();
+      if (!root.querySelector('#results').textContent.includes('Совпадение варианта: точное')) throw new Error('Missing exact option preview');
+      root.querySelector('#help-tab').click();
+      if (!root.querySelector('#fill').hidden || root.querySelector('#help').hidden) throw new Error('Help tab not active');
+      root.querySelector('#copy-prompt').click();
+    }, separated);
+    await regression.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelector('#copy-status').textContent === 'Промпт скопирован.');
+    assert.match(await newDom.evaluate(() => globalThis.copiedPrompt), /Не добавляй поле "type"/);
+    const selected = () => regression.evaluate(() => ['definition', 'both', 'second-no', 'second-yes', 'check-clarity', 'check-definition']
+      .map((id) => document.getElementById(id).checked));
+    assert.deepEqual(await selected(), [true, false, true, false, false, false]);
+    await regression.evaluate(() => {
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#fill-tab').click();
+      root.querySelector('#confirm').click();
+    });
+    assert.deepEqual(await selected(), [false, true, false, true, true, true]);
+    assert.equal(await regression.$eval('#students', (field) => field.value), '21');
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

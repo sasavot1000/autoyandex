@@ -2,6 +2,9 @@
   if (globalThis.localAnswerChoices) return;
   const selector = 'input[type="checkbox" i], input[type="radio" i], [role="checkbox"], [role="radio"]';
   const semantic = 'fieldset, [role="group"], [role="radiogroup"]';
+  const boundary = 'body, html, main, [role="main"]';
+  const task = 'article, section, fieldset, [role="group"], [role="radiogroup"]';
+  const ignored = 'script, style, template, nav, footer, [hidden], [aria-hidden="true"]';
   const native = (el) => el.matches('input[type="checkbox" i], input[type="radio" i]');
   const kind = (el) => (native(el) ? el.type : el.getAttribute('role')).toUpperCase();
   function state(el) {
@@ -70,70 +73,124 @@
       targetElement: !self && proxy ? proxy : el, reason, inputVisual, labels };
   }
 
-  function prompts(group, visible) {
-    const legend = Array.from(group.children).find((el) => el.localName === 'legend' && visible(el));
-    const options = Array.from(group.querySelectorAll(selector));
-    const first = options[0];
-    const clean = (el) => !el.matches(`${selector}, label, button, script, style`) &&
-      !el.querySelector(`${selector}, label, input, button`) && visible(el);
-    const explicit = references(group) || group.getAttribute('aria-label')?.trim() || text(legend);
-    if (explicit) return [explicit];
+  // Search preceding branches, including text nested inside a separate instruction block.
+  // A previous control/task is a barrier; never borrow text from another task or the page root.
+  function context(first, members, visible, control, limit) {
+    const sources = [];
+    const memberSet = new Set(members);
     let branch = first;
-    let nearby = [];
-    while (branch && branch !== group) {
-      let sibling = branch.previousElementSibling;
-      const blocks = [];
-      while (sibling && blocks.length < 6 && clean(sibling)) {
-        const value = text(sibling);
-        if (value) blocks.unshift(value);
-        sibling = sibling.previousElementSibling;
+    for (let depth = 0; depth < 10; depth++, branch = branch.parentElement) {
+      const parent = branch.parentElement;
+      if (!parent || parent.matches(boundary)) break;
+      if (parent.closest('label')) {
+        if (parent === limit) break;
+        continue;
       }
-      if (blocks.length) nearby = [...blocks, ...nearby];
-      branch = branch.parentElement;
-    }
-    if (!nearby.length && group.matches(semantic) && group.parentElement &&
-        !group.parentElement.matches('main, body, html, form') &&
-        group.parentElement.querySelectorAll(semantic).length === 1) {
-      for (let el = group.previousElementSibling; el && nearby.length < 6 && clean(el); el = el.previousElementSibling) {
-        if (text(el)) nearby.unshift(text(el));
+      const shared = Array.from(parent.querySelectorAll(control)).some((el) => !memberSet.has(el));
+      const isolatedRadioBranch = members.length > 1 && members.every((el) => native(el) && el.type === 'radio' && branch.contains(el)) &&
+        Array.from(branch.querySelectorAll(control)).every((el) => memberSet.has(el));
+      const collected = [];
+      for (let node = branch.previousSibling, distance = 0; node && distance < 6; node = node.previousSibling) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (!node.textContent.trim()) continue;
+          collected.unshift(node.textContent.trim());
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.matches(ignored) || !visible(node)) continue;
+          if (node.matches(control) || node.querySelector(control) ||
+              node.matches('article, fieldset, [role="group"], [role="radiogroup"]') ||
+              (node.matches('label') && node.control && !memberSet.has(node.control))) break;
+          if (node.matches('label')) continue;
+          const value = text(node);
+          if (!value) continue;
+          collected.unshift(value);
+          const blocks = Array.from(node.querySelectorAll('p, li, legend, h1, h2, h3, h4, div')).slice(-30);
+          for (const block of blocks) {
+            if (!block.closest(ignored) && visible(block)) sources.push({ text: text(block), shared: shared && !isolatedRadioBranch });
+          }
+        } else continue;
+        distance++;
       }
+      for (let i = 0; i < collected.length; i++) {
+        sources.push({ text: collected[i], shared: shared && !isolatedRadioBranch },
+          { text: collected.slice(i).join('\n'), shared: shared && !isolatedRadioBranch });
+      }
+      if (shared || parent === limit || parent.matches('article')) break;
     }
-    // Exact normalized suffixes allow a separate heading, description and final question.
-    return nearby.slice(-6).map((_, i, blocks) => blocks.slice(i).join(' '));
+    return sources.filter(({ text }) => text && text.length <= 2400);
   }
 
-  function groups(normalize, visible) {
+  function explicitPrompt(group, visible) {
+    const legend = Array.from(group.children).find((el) => el.localName === 'legend' && visible(el));
+    return references(group) || group.getAttribute('aria-label')?.trim() || text(legend);
+  }
+
+  function groups(normalize, visible, control) {
     const all = Array.from(document.querySelectorAll(selector));
+    const radiosByForm = new Map();
     const map = new Map();
     for (const el of all) {
+      if (native(el) && el.type === 'radio' && el.name) {
+        if (!radiosByForm.has(el.form)) radiosByForm.set(el.form, new Map());
+        const names = radiosByForm.get(el.form);
+        if (!names.has(el.name)) names.set(el.name, []);
+        names.get(el.name).push(el);
+        continue;
+      }
       let root = el.closest(semantic);
       if (!root) {
-        let parent = el.parentElement;
-        for (let depth = 0; parent && depth < 7; depth++, parent = parent.parentElement) {
-          if (parent.matches('main, body, html, form') || parent.querySelector(semantic)) break;
-          if (prompts(parent, visible).length) { root = parent; break; }
+        for (let parent = el.parentElement, depth = 0; parent && depth < 9; parent = parent.parentElement, depth++) {
+          if (parent.matches(boundary) || parent.querySelector(semantic)) break;
+          const peers = Array.from(parent.querySelectorAll(selector));
+          if (context(peers[0], peers, visible, control, parent).some(({ shared }) => !shared)) {
+            root = parent;
+            break;
+          }
+          if (parent.matches(task)) break;
         }
       }
-      if (root) {
-        if (!map.has(root)) map.set(root, []);
-        map.get(root).push(el);
+      if (!root) continue;
+      if (!map.has(root)) map.set(root, []);
+      map.get(root).push(el);
+    }
+    const entries = Array.from(map);
+    for (const names of radiosByForm.values()) {
+      for (const members of names.values()) {
+        const first = members[0];
+        const scope = first.closest('article, fieldset, [role="radiogroup"]');
+        if (members.some((el) => el.closest('article, fieldset, [role="radiogroup"]') !== scope)) continue;
+        let root = first.parentElement;
+        while (root && !members.every((el) => root.contains(el))) root = root.parentElement;
+        if (!root || root.matches(boundary)) continue;
+        const semanticRoot = first.closest(semantic);
+        const memberSet = new Set(members);
+        if (semanticRoot?.contains(root) && Array.from(semanticRoot.querySelectorAll(control)).every((el) => memberSet.has(el))) {
+          root = semanticRoot;
+        }
+        entries.push([root, members]);
       }
     }
-    return Array.from(map, ([root, members]) => {
-      const type = kind(members[0]);
-      const options = members.map((el) => inspect(el, visible));
-      const homogeneous = members.every((el) => kind(el) === type && native(el) === native(members[0]));
+    return entries.map(([root, members]) => {
       const first = members[0];
-      const radioGroup = type !== 'RADIO' || (native(first)
-        ? Boolean(first.name) && members.every((el) => el.form === first.form && el.name === first.name) &&
-          all.every((el) => !native(el) || el.type !== 'radio' || el.name !== first.name || el.form !== first.form || members.includes(el))
-        : root.matches('[role="radiogroup"]'));
+      const type = kind(first);
+      const options = members.map((el) => inspect(el, visible));
+      const homogeneous = members.every((el) => kind(el) === type && native(el) === native(first));
+      const radioGroup = type !== 'RADIO' || (native(first) ? Boolean(first.name) : root.matches('[role="radiogroup"]'));
       const labels = options.map(({ label }) => normalize(label));
-      const valid = homogeneous && radioGroup && labels.every(Boolean) && new Set(labels).size === labels.length &&
+      const complete = native(first) && type === 'RADIO' ||
+        Array.from(root.querySelectorAll(selector)).every((el) => members.includes(el));
+      const valid = homogeneous && radioGroup && complete && labels.every(Boolean) && new Set(labels).size === labels.length &&
         options.every(({ checked }) => checked !== null) && (type !== 'RADIO' || options.filter(({ checked }) => checked).length <= 1);
       const declaredSingle = type === 'CHECKBOX' && native(first) && root.matches('[role="radiogroup"]') &&
         root.querySelectorAll(selector).length === members.length && options.filter(({ checked }) => checked).length <= 1;
-      return { root, type, options, valid, declaredSingle, prompts: prompts(root, visible) };
+      const memberSet = new Set(members);
+      const prompts = context(first, members, visible, control).filter(({ shared }) => !shared).map(({ text }) => text);
+      for (let scope = root, depth = 0; scope && depth < 6; scope = scope.parentElement, depth++) {
+        if (scope.matches(boundary) || Array.from(scope.querySelectorAll(control)).some((el) => !memberSet.has(el))) break;
+        const explicit = explicitPrompt(scope, visible);
+        if (explicit) prompts.unshift(explicit);
+        if (scope.matches('article')) break;
+      }
+      return { root, type, options, valid, declaredSingle, prompts: [...new Set(prompts)] };
     });
   }
 
@@ -189,5 +246,5 @@
     return same(refreshed(), expected) ? null : 'Группа не сохранила выбранные состояния';
   }
 
-  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual };
+  globalThis.localAnswerChoices = { selector, groups, prepare, apply, inspect, visual, context };
 })();

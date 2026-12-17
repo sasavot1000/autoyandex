@@ -19,6 +19,9 @@
     main { padding: 10px; }
     label { display: block; margin-bottom: 4px; font-weight: 600; }
     textarea { width: 100%; padding: 8px; resize: vertical; border: 1px solid #788599; border-radius: 6px; }
+    .tabs { display: flex; gap: 6px; padding: 8px 10px 0; }
+    .tabs [aria-selected="false"] { background: #e4edfb; color: #192334; }
+    #help p { margin: 0 0 8px; }
     .actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px; }
     button { padding: 6px 9px; border: 0; border-radius: 6px; background: #164ca6; color: white; font: inherit; cursor: pointer; }
     button:disabled { opacity: .55; cursor: default; }
@@ -37,13 +40,29 @@
     return node;
   }
   const button = (attrs, label) => make('button', { type: 'button', ...attrs }, label);
+  const prompt = `Проанализируй предоставленный текст и/или скриншоты заданий. Прочитай условия, точные формулировки вопросов и варианты. Решай только те задания, для которых информации достаточно.
+
+Верни исключительно валидный JSON: один объект с массивом "answers". У каждого элемента ровно два поля: "question" и "answer".
+• В "question" дословно перепиши сам вопрос или инструкцию к ответу. Не перефразируй, не добавляй номер, заголовок или предысторию, если они не входят в формулировку вопроса.
+• Если есть поле для свободного ввода, верни ответ строкой, даже если это число.
+• Если нужно выбрать ровно один вариант (radio), верни строку с названием варианта, а не его номер или букву.
+• Если интерфейс или инструкция разрешает выбирать несколько вариантов (checkbox), верни массив строк, даже если подходит только один вариант.
+• Для вариантов дословно сохраняй видимые названия, регистр и пунктуацию. Не сокращай их и не выдумывай вариантов.
+• Не добавляй поле "type" или другие поля. Не добавляй объяснения, Markdown, комментарии или тройные обратные кавычки. Используй двойные кавычки и экранируй их внутри строк по правилам JSON.
+• Если текста, скриншота или данных не хватает либо ответ нельзя надёжно определить, пропусти задание. Если не осталось ни одного, верни {"answers":[]}.
+
+Текстовый ответ или один вариант: {"answers":[{"question":"Текст вопроса","answer":"Ответ"}]}
+Несколько вариантов checkbox: {"answers":[{"question":"Текст вопроса","answer":["Вариант 1","Вариант 2"]}]}`;
   root.append(
     make('div', { id: 'marks', 'aria-hidden': 'true' }),
     button({ class: 'compact', hidden: '' }, 'Заполнение полей'),
     make('section', { class: 'panel', 'aria-labelledby': 'heading' },
       make('header', {}, make('h1', { id: 'heading', title: 'Перетащите за заголовок' }, 'Заполнение полей'),
         button({ id: 'minimize', 'aria-label': 'Свернуть' }, '−'), button({ id: 'close', 'aria-label': 'Закрыть' }, '×')),
-      make('main', {}, make('label', { for: 'answers' }, 'Ответы в формате JSON'),
+      make('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Разделы' },
+        button({ id: 'fill-tab', role: 'tab', 'aria-selected': 'true', 'aria-controls': 'fill' }, 'Заполнение'),
+        button({ id: 'help-tab', role: 'tab', 'aria-selected': 'false', 'aria-controls': 'help', tabindex: '-1' }, 'Помощь')),
+      make('main', { id: 'fill', role: 'tabpanel', 'aria-labelledby': 'fill-tab' }, make('label', { for: 'answers' }, 'Ответы в формате JSON'),
         make('textarea', { id: 'answers', rows: '7', spellcheck: 'false', autocomplete: 'off',
           placeholder: '{"answers":[{"question":"Столица Франции?","answer":"Париж"}]}' }),
         make('label', {}, make('input', { type: 'checkbox', id: 'diagnostic' }), ' Диагностика при поиске'),
@@ -51,7 +70,14 @@
           button({ id: 'confirm', disabled: '' }, 'Подтвердить заполнение')),
         make('p', { id: 'status', role: 'status', 'aria-live': 'polite' }),
         make('ol', { id: 'results', 'aria-label': 'Соответствия' }),
-        make('section', { id: 'diagnostic-result', 'aria-label': 'Диагностика DOM', hidden: '' }))));
+        make('section', { id: 'diagnostic-result', 'aria-label': 'Диагностика DOM', hidden: '' })),
+      make('main', { id: 'help', role: 'tabpanel', 'aria-labelledby': 'help-tab', hidden: '' },
+        make('p', {}, 'Вставьте JSON во вкладку «Заполнение», нажмите «Найти поля», проверьте подсвеченные совпадения и подтвердите изменения.'),
+        make('p', {}, 'TEXT и RADIO: ответ строкой. CHECKBOX: ответ массивом строк. Массив задаёт весь набор отметок.'),
+        button({ id: 'copy-prompt' }, 'Скопировать промпт для ИИ'),
+        make('p', { id: 'copy-status', role: 'status', 'aria-live': 'polite' }),
+        make('label', { for: 'prompt' }, 'Готовый промпт'),
+        make('textarea', { id: 'prompt', rows: '9', readonly: '', spellcheck: 'false' }, prompt))));
   const get = (id) => root.getElementById(id);
   for (const type of ['keydown', 'keyup', 'input', 'change', 'click', 'pointerdown', 'pointerup']) {
     root.addEventListener(type, (event) => event.stopPropagation());
@@ -64,11 +90,44 @@
   let opened = false;
   let drag;
 
+  function selectTab(help) {
+    get('fill').hidden = help;
+    get('help').hidden = !help;
+    for (const [id, selected] of [['fill-tab', !help], ['help-tab', help]]) {
+      const tab = get(id);
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    highlights();
+  }
+  for (const id of ['fill-tab', 'help-tab']) {
+    get(id).addEventListener('click', () => selectTab(id === 'help-tab'));
+    get(id).addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const help = event.key === 'End' || (event.key !== 'Home' && id === 'fill-tab');
+      selectTab(help);
+      get(help ? 'help-tab' : 'fill-tab').focus();
+    });
+  }
+  get('copy-prompt').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      get('copy-status').textContent = 'Промпт скопирован.';
+    } catch {
+      const field = get('prompt');
+      field.focus();
+      field.select();
+      get('copy-status').textContent = 'Автокопирование недоступно. Скопируйте выделенный текст (Ctrl+C / ⌘C).';
+    }
+  });
+
   function parseAnswers(source) {
     let json;
     try { json = JSON.parse(source); }
     catch { throw new Error('Некорректный JSON. Проверьте кавычки, запятые и скобки.'); }
-    if (!Array.isArray(json?.answers) || !json.answers.length) throw new Error('Укажите непустой массив answers.');
+    if (!Array.isArray(json?.answers)) throw new Error('Укажите массив answers.');
+    if (!json.answers.length) throw new Error('В JSON нет ответов для поиска.');
     return json.answers.map((item, index) => {
       const { question, answer } = item ?? {};
       if (typeof question !== 'string' || !question.trim() || !(typeof answer === 'string' ||
@@ -84,9 +143,9 @@
   }
 
   function render({ rows }) {
-    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning }) => {
+    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options, warning, optionMatch }) => {
       const item = document.createElement('li');
-      item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
+      item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}${optionMatch ? `\nСовпадение варианта: ${optionMatch.toLowerCase()}.` : ''}\n${status}${warning ? `\nПредупреждение: ${warning}` : ''}`;
       if (options) {
         const list = document.createElement('ul');
         for (const { label, checked, target, safe } of options) {
@@ -129,7 +188,7 @@
   function highlights() {
     const marks = get('marks');
     marks.replaceChildren();
-    if (!opened || box.hidden || token == null) return;
+    if (!opened || box.hidden || get('fill').hidden || token == null) return;
     for (const el of engine.targets(token)) {
       if (!el.isConnected) continue;
       const { x, y, width, height } = el.getBoundingClientRect();
@@ -214,7 +273,7 @@
     compact.focus();
     highlights();
   });
-  compact.addEventListener('click', () => { open(); input.focus(); });
+  compact.addEventListener('click', () => { open(); (get('fill').hidden ? get('help-tab') : input).focus(); });
 
   function ensureAttached() {
     if (opened && document.documentElement && host.parentNode !== document.documentElement) {
@@ -246,6 +305,8 @@
     window.removeEventListener('scroll', scheduleHighlights, true);
     clear();
     input.value = '';
+    get('copy-status').textContent = '';
+    selectTab(false);
     host.remove();
     globalThis.chrome?.runtime?.sendMessage({ action: 'local-field-filler-close' })?.catch(() => {});
   });

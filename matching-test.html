@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Проверка сопоставления заданий</title>
+<style>.transparent { position: absolute; opacity: 0; pointer-events: none; }</style>
+<h1>Проверка сопоставления заданий</h1>
+<form>
+  <article>
+    <h2>Свойства алгоритма</h2>
+    <section><p>Алгоритм содержит ошибки. Выбери вариант, в котором перечислены все нарушенные свойства алгоритма.</p></section>
+    <div><div role="radiogroup" aria-label="Варианты ответа"><div>
+      <label><input class="transparent" type="radio" name="answer" id="definition" checked> Только определённость</label>
+      <label><input class="transparent" type="radio" name="answer" id="clarity"> Только понятность</label>
+      <div><input class="transparent" type="radio" name="answer" id="both"><label for="both">Определённость и&nbsp;понятность</label></div>
+      <label><input class="transparent" type="radio" name="answer" id="discrete"> Дискретность и результативность</label>
+    </div></div></div>
+  </article>
+</form>
+<form>
+  <article>
+    <div><p>Второе задание. Какие свойства сохранены?</p></div>
+    <div><div><label><input type="radio" name="answer" id="second-no" checked> Только понятность</label>
+      <label><input type="radio" name="answer" id="second-yes"> Определённость и понятность</label></div></div>
+  </article>
+</form>
+<article>
+  <section><div><p>Нужно вычислить итог. Сколько учеников пришло?</p></div></section>
+  <div><div role="group" aria-label="Редактор ответа"><section><label>Ответ: <input type="number" id="students" class="transparent"></label></section></div></div>
+</article>
+<article>
+  <div><p>Отметь подходящие свойства.</p></div>
+  <div><div><p>Варианты ответа</p><label><input type="checkbox" id="check-clarity"> Понятность</label>
+    <label><input type="checkbox" id="check-definition"> Определённость</label></div></div>
+</article>
+<article><p>Повторяющийся вопрос?</p><label><input type="radio" name="duplicate-a"> Да</label></article>
+<article><p>Повторяющийся вопрос?</p><label><input type="radio" name="duplicate-b"> Да</label></article>
+</html>
