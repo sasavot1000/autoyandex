@@ -13,8 +13,14 @@ const puppeteer = require('puppeteer-core');
     const page = await browser.newPage();
     await page.goto(pathToFileURL(resolve(root, 'test-page.html')).href);
     const dom = page.mainFrame().isolatedRealm();
-    const script = readFileSync(resolve(root, 'content.js'), 'utf8');
-    await dom.evaluate(script);
+    const scripts = ['choices.js', 'content.js', 'panel.js'].map((file) => readFileSync(resolve(root, file), 'utf8'));
+    const inject = async (realm, count = scripts.length) => {
+      for (const script of scripts.slice(0, count)) await realm.evaluate(script);
+    };
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await inject(dom, 2);
     const questions = [
       ['Сколько будет 5 умножить на 5?', '25'], ['Столица Франции?', 'Париж'],
       ['Назовите любое время года.', 'Весна'],
@@ -64,39 +70,111 @@ const puppeteer = require('puppeteer-core');
     await page.$eval('#late', (field) => field.replaceWith(field.cloneNode()));
     assert.equal((await fill('removed')).filled, 0);
     assert.equal((await scan([answers[0], answers[0]], 'duplicate')).ambiguous, 2);
-    // Exercise the actual popup in Chromium with a mocked Chrome API bridge.
-    // executeScript still runs the real scripts against the fixture's isolated world.
-    const popup = await browser.newPage();
-    await popup.exposeFunction('runFixtureScript', async ({ target, files, source, args }) => {
-      assert.equal(target.tabId, 12);
-      if (files) {
-        assert.deepEqual(files, ['content.js']);
-        await dom.evaluate(script);
-        return [{ documentId: 'fixture-document' }];
-      }
-      assert.deepEqual(target.documentIds, ['fixture-document']);
-      return [{ result: await dom.evaluate(`(${source})(...${JSON.stringify(args)})`) }];
+    const selection = [
+      { question: 'Выбери нарушения алгоритма.', answer: ['Определённость', 'Результативность'] },
+      { question: 'Какая столица Франции?', answer: 'Париж' },
+      { question: 'Выбери цвета', answer: ['Синий'] },
+      { question: 'Какой чай?', answer: 'Чёрный' },
+      { question: 'Выбери одинаковый вариант', answer: ['Дубль'] },
+    ];
+    const states = () => page.evaluate(() => ['determination', 'efficiency', 'mass', 'discrete', 'paris', 'rome', 'blue', 'green', 'black']
+      .map((id) => { const el = document.getElementById(id); return el.checked ?? (el.getAttribute('aria-checked') === 'true'); }));
+    const before = [false, false, true, false, false, true, false, true, false];
+    const after = [true, true, false, false, true, false, true, false, true];
+    const mixed = await scan([...selection, answers[3]], 'choices');
+    assert.equal(mixed.ready, 5, JSON.stringify(mixed.rows));
+    assert.equal(mixed.rows[0].options.length, 4);
+    assert.equal(mixed.rows[1].options.length, 4);
+    assert.equal(mixed.rows[4].confidence, 'Средняя');
+    assert.deepEqual(await states(), before);
+    const filled = await fill('choices');
+    assert.equal(filled.filled, 5, JSON.stringify(filled.rows));
+    assert.deepEqual(await states(), after);
+    assert.equal((await scan([selection[1]], 'already')).ready, 1);
+    await page.evaluate(() => document.getElementById('paris').addEventListener('change', () => { throw new Error('Already checked!'); }));
+    assert.equal((await fill('already')).filled, 1);
+    await scan([selection[0]], 'stale-choice');
+    await page.$eval('#discrete', (field) => { field.checked = true; });
+    assert.equal((await fill('stale-choice')).filled, 0);
+
+    await page.evaluate(() => {
+      const group = document.createElement('fieldset');
+      group.innerHTML = '<legend>Динамический выбор</legend><label><input type="checkbox" id="dynamic-choice"> Да</label>';
+      document.body.append(group);
     });
-    await popup.evaluateOnNewDocument(() => {
-      globalThis.chrome ??= {};
-      chrome.tabs = { query: async () => [{ id: 12 }] };
-      chrome.scripting = { executeScript: ({ func, ...request }) =>
-        window.runFixtureScript({ ...request, source: func?.toString() }) };
+    assert.equal((await scan([{ question: 'Динамический выбор', answer: ['Да'] }], 'dynamic-choice')).ready, 1);
+    assert.equal((await fill('dynamic-choice')).filled, 1);
+    await page.evaluate(() => {
+      const hiddenPeer = document.createElement('input');
+      hiddenPeer.type = 'radio';
+      hiddenPeer.name = 'france';
+      hiddenPeer.hidden = true;
+      document.body.append(hiddenPeer);
     });
-    await popup.goto(pathToFileURL(resolve(root, 'popup.html')).href);
-    await popup.type('#answers', '{');
-    await popup.click('#scan');
-    assert.match(await popup.$eval('#status', (node) => node.textContent), /Некорректный JSON/);
-    await popup.$eval('#answers', (node, source) => { node.value = source; },
-      JSON.stringify({ answers: [{ ...answers[3], answer: '22' }] }));
-    await popup.click('#diagnostic');
-    await popup.click('#scan');
-    await popup.waitForSelector('#confirm:enabled', { timeout: 2000 }).catch(async (error) => { throw new Error(await popup.$eval('#status', (node) => node.textContent), { cause: error }); });
-    assert.match(await popup.$eval('#diagnostic-result', (node) => node.textContent), /input\/number/);
-    assert.equal((await values())[3], '21');
-    await popup.click('#confirm');
-    await popup.waitForFunction(() => document.getElementById('status').textContent.includes('Заполнено: 1'), { timeout: 2000 });
-    assert.equal((await values())[3], '22');
-    console.log('Chromium DOM and popup bridge tests passed:', await browser.version());
+    assert.equal((await scan([selection[1]], 'foreign-radio')).ready, 0);
+
+    // Open the closed root only in the test realm, without altering production code.
+    const exposePanel = (realm) => realm.evaluate(() => {
+      const original = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (options) { return original.call(this, { ...options, mode: 'open' }); };
+      document.documentElement.style.minHeight = '250vh';
+    });
+    const panels = () => page.evaluate(() => Array.from(document.documentElement.children)
+      .filter((el) => el.shadowRoot?.querySelector('.panel')).length);
+    const ui = (source) => page.evaluate(source);
+    await exposePanel(dom);
+    await inject(dom);
+    await inject(dom);
+    assert.equal(await panels(), 1);
+    await ui(() => {
+      scrollTo(0, 0);
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = '{';
+      root.querySelector('#scan').click();
+      if (!root.querySelector('#status').textContent.includes('Некорректный JSON')) throw new Error('Missing JSON error');
+      root.querySelector('#answers').value = JSON.stringify({ answers: [{ question: 'Столица Франции?', answer: 'Из панели' }] });
+      root.querySelector('#diagnostic').checked = true;
+      root.querySelector('#scan').click();
+      if (root.querySelector('#confirm').disabled || !root.querySelector('.mark') || root.querySelector('#diagnostic-result').hidden) throw new Error('Missing preview: ' + root.querySelector('#status').textContent);
+      if (document.getElementById('capital').value === 'Из панели') throw new Error('Filled before confirmation');
+      root.querySelector('#confirm').click();
+    });
+    assert.equal((await values())[1], 'Из панели');
+    const rect = () => ui(() => {
+      const panel = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot.querySelector('.panel');
+      const { x, y } = panel.getBoundingClientRect();
+      return { x, y };
+    });
+    const fixed = await rect();
+    await ui(() => scrollTo(0, 350));
+    assert.ok(await ui(() => scrollY > 0));
+    assert.deepEqual(await rect(), fixed);
+    await page.mouse.move(fixed.x + 35, fixed.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(fixed.x - 75, fixed.y - 30, { steps: 5 });
+    await page.mouse.up();
+    assert.ok((await rect()).x < fixed.x - 50);
+    await ui(() => {
+      const host = Array.from(document.documentElement.children).find((el) => el.shadowRoot);
+      const root = host.shadowRoot;
+      root.querySelector('#minimize').click();
+      if (!root.querySelector('.panel').hidden || root.querySelector('.compact').hidden) throw new Error('Not minimized');
+      root.querySelector('.compact').click();
+      if (root.querySelector('.panel').hidden) throw new Error('Not restored');
+      host.remove();
+    });
+    assert.equal(await panels(), 1);
+    await ui(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot.querySelector('#close').click());
+    assert.equal(await panels(), 0);
+    await inject(dom);
+    assert.equal(await panels(), 1);
+    await page.reload();
+    assert.equal(await panels(), 0);
+    // Exercise the same reinjection used by the service worker on completion.
+    await exposePanel(dom);
+    await inject(dom);
+    assert.equal(await panels(), 1);
+    assert.deepEqual(errors, []);
+    console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }
 })().catch((error) => { console.error(error); process.exitCode = 1; });

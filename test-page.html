@@ -29,5 +29,33 @@
       document.getElementById('dynamic').innerHTML = '<label>Какой ответ появился позже? <input id="late"></label>';
     });
   </script>
+  <fieldset><legend>Выбери нарушения алгоритма.</legend>
+    <input id="determination" type="checkbox"><label for="determination"> Определённость</label>
+    <label for="efficiency">Результативность </label><input id="efficiency" type="checkbox">
+    <label><input id="mass" type="checkbox" checked> Массовость</label>
+    <label><input id="discrete" type="checkbox"> Дискретность</label>
+  </fieldset>
+  <fieldset><legend>Какая столица Франции?</legend>
+    <label><input type="radio" name="france" id="paris"> Париж</label>
+    <label><input type="radio" name="france" id="rome" checked> Рим</label>
+    <label><input type="radio" name="france"> Берлин</label>
+    <label><input type="radio" name="france"> Вена</label>
+  </fieldset>
+  <div role="group" aria-label="Выбери цвета"><button type="button" role="checkbox" aria-checked="false" id="blue">Синий</button></div>
+  <div role="radiogroup" aria-labelledby="tea-title">
+    <p id="tea-title">Какой чай?</p>
+    <div role="radio" tabindex="0" aria-checked="true" id="green">Зелёный</div>
+    <div role="radio" tabindex="-1" aria-checked="false" id="black">Чёрный</div>
+  </div>
+  <fieldset><legend>Выбери одинаковый вариант</legend>
+    <label><input type="checkbox"> Дубль</label><label><input type="checkbox"> Дубль</label>
+  </fieldset>
+  <script>
+    document.getElementById("blue").addEventListener("click", (e) => e.target.setAttribute("aria-checked", "true"));
+    document.getElementById("black").addEventListener("click", (e) => {
+      document.getElementById("green").setAttribute("aria-checked", "false");
+      e.target.setAttribute("aria-checked", "true");
+    });
+  </script>
 </body>
 </html>

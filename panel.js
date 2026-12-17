@@ -1,0 +1,242 @@
+(() => {
+  if (globalThis.localFieldPanel) { globalThis.localFieldPanel.open(); return; }
+  const engine = globalThis.localFieldFiller;
+  const host = document.createElement('div');
+  for (const [property, value] of Object.entries({ all: 'initial', position: 'fixed', inset: '0',
+    'z-index': '2147483647', 'pointer-events': 'none', display: 'block' })) host.style.setProperty(property, value, 'important');
+  const root = host.attachShadow({ mode: 'closed' });
+  const style = new CSSStyleSheet();
+  style.replaceSync(`
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    .panel { position: absolute; right: 16px; bottom: 16px; width: 440px; max-width: calc(100vw - 16px);
+      max-height: calc(100vh - 16px); min-width: min(280px, calc(100vw - 16px)); resize: both; overflow: auto;
+      pointer-events: auto; color: #192334; background: #f6f8fc; border: 1px solid #788599; border-radius: 9px;
+      box-shadow: 0 4px 18px #0004; font: 14px/1.45 system-ui, sans-serif; }
+    header { position: sticky; top: 0; background: #edf2fa; display: flex; gap: 6px; align-items: center;
+      padding: 8px; border-bottom: 1px solid #c8d1de; }
+    h1 { font: 600 17px/1.3 system-ui; margin: 0; flex: 1; cursor: grab; touch-action: none; user-select: none; }
+    main { padding: 10px; }
+    label { display: block; margin-bottom: 4px; font-weight: 600; }
+    textarea { width: 100%; padding: 8px; resize: vertical; border: 1px solid #788599; border-radius: 6px; }
+    .actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px; }
+    button { padding: 6px 9px; border: 0; border-radius: 6px; background: #164ca6; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    #status, li { overflow-wrap: anywhere; white-space: pre-wrap; }
+    #results, #diagnostic-result { max-height: 200px; overflow: auto; }
+    ol, ul { padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    .compact { position: absolute; bottom: 16px; right: 16px; pointer-events: auto; }
+    .mark { position: absolute; border: 2px solid #1965dc; box-shadow: 0 0 0 2px #fff; border-radius: 4px; pointer-events: none; }
+  `);
+  root.adoptedStyleSheets = [style];
+  function make(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    node.append(...children);
+    return node;
+  }
+  const button = (attrs, label) => make('button', { type: 'button', ...attrs }, label);
+  root.append(
+    make('div', { id: 'marks', 'aria-hidden': 'true' }),
+    button({ class: 'compact', hidden: '' }, 'Заполнение полей'),
+    make('section', { class: 'panel', 'aria-labelledby': 'heading' },
+      make('header', {}, make('h1', { id: 'heading', title: 'Перетащите за заголовок' }, 'Заполнение полей'),
+        button({ id: 'minimize', 'aria-label': 'Свернуть' }, '−'), button({ id: 'close', 'aria-label': 'Закрыть' }, '×')),
+      make('main', {}, make('label', { for: 'answers' }, 'Ответы в формате JSON'),
+        make('textarea', { id: 'answers', rows: '7', spellcheck: 'false', autocomplete: 'off',
+          placeholder: '{"answers":[{"question":"Столица Франции?","answer":"Париж"}]}' }),
+        make('label', {}, make('input', { type: 'checkbox', id: 'diagnostic' }), ' Диагностика при поиске'),
+        make('div', { class: 'actions' }, button({ id: 'scan' }, 'Найти поля'),
+          button({ id: 'confirm', disabled: '' }, 'Подтвердить заполнение')),
+        make('p', { id: 'status', role: 'status', 'aria-live': 'polite' }),
+        make('ol', { id: 'results', 'aria-label': 'Соответствия' }),
+        make('section', { id: 'diagnostic-result', 'aria-label': 'Диагностика DOM', hidden: '' }))));
+  const get = (id) => root.getElementById(id);
+  for (const type of ['keydown', 'keyup', 'input', 'change', 'click', 'pointerdown', 'pointerup']) {
+    root.addEventListener(type, (event) => event.stopPropagation());
+  }
+  const box = root.querySelector('.panel');
+  const compact = root.querySelector('.compact');
+  const input = get('answers');
+  const confirm = get('confirm');
+  let token;
+  let opened = false;
+  let drag;
+
+  function parseAnswers(source) {
+    let json;
+    try { json = JSON.parse(source); }
+    catch { throw new Error('Некорректный JSON. Проверьте кавычки, запятые и скобки.'); }
+    if (!Array.isArray(json?.answers) || !json.answers.length) throw new Error('Укажите непустой массив answers.');
+    return json.answers.map((item, index) => {
+      const { question, answer } = item ?? {};
+      if (typeof question !== 'string' || !question.trim() || !(typeof answer === 'string' ||
+          (Array.isArray(answer) && answer.every((item) => typeof item === 'string' && item.trim())))) {
+        throw new Error(`Запись №${index + 1}: нужен непустой question и answer в виде строки или массива непустых строк.`);
+      }
+      return { question, answer };
+    });
+  }
+
+  function render({ rows }) {
+    get('results').replaceChildren(...rows.map(({ question, answer, fieldLabel, status, confidence, type, options }) => {
+      const item = document.createElement('li');
+      item.textContent = `Вопрос: ${question}\nОтвет: ${JSON.stringify(answer)}\n${type ?? '—'} · ${fieldLabel ?? 'Поле не определено'}\nУверенность: ${confidence}\n${status}`;
+      if (options) {
+        const list = document.createElement('ul');
+        for (const { label, checked, target, safe } of options) {
+          const option = document.createElement('li');
+          option.textContent = `${label || '(нет подписи)'} — ${checked ? 'выбран' : 'не выбран'}` +
+            (confidence === 'Высокая' ? ` → ${target ? 'выбрать / оставить выбранным' : 'не выбирать / снять'}` : '') +
+            (safe ? '' : ' (недоступен)');
+          list.append(option);
+        }
+        item.append(list);
+      }
+      return item;
+    }));
+  }
+
+  function diagnostics(data) {
+    const section = get('diagnostic-result');
+    section.hidden = !data;
+    section.replaceChildren();
+    if (!data) return;
+    const heading = document.createElement('p');
+    heading.textContent = `DOM: input — ${data.inputs}, textarea — ${data.textareas}, пропущено — ${data.skipped}. Не видно: ${data.details.filter(({ shown }) => !shown).length}. iframe/frame: ${data.frames}, открытые Shadow DOM: ${data.openShadowHosts} (не сканируются).`;
+    const list = document.createElement('ul');
+    for (const { index, type, declaredType, placeholder, ariaLabel, context, reason } of data.details) {
+      const item = document.createElement('li');
+      item.textContent = `№${index} ${type}${type.startsWith('input/') && declaredType === null ? ' (без type)' : ''}: ${reason}\nplaceholder: ${placeholder ?? '—'} · aria-label: ${ariaLabel ?? '—'}\nКонтекст: ${context.join(' | ') || '—'}`;
+      list.append(item);
+    }
+    section.append(heading, list);
+  }
+
+  function highlights() {
+    const marks = get('marks');
+    marks.replaceChildren();
+    if (!opened || box.hidden || token == null) return;
+    for (const el of engine.targets(token)) {
+      if (!el.isConnected) continue;
+      const { x, y, width, height } = el.getBoundingClientRect();
+      if (!width || !height || x + width < 0 || y + height < 0 || x > innerWidth || y > innerHeight) continue;
+      const mark = document.createElement('div');
+      mark.className = 'mark';
+      Object.assign(mark.style, { left: `${x - 3}px`, top: `${y - 3}px`, width: `${width + 6}px`, height: `${height + 6}px` });
+      marks.append(mark);
+    }
+  }
+  let raf;
+  function scheduleHighlights() {
+    if (!raf) raf = requestAnimationFrame(() => { raf = null; highlights(); });
+  }
+  function clear() {
+    engine.clear();
+    token = undefined;
+    confirm.disabled = true;
+    get('results').replaceChildren();
+    get('status').textContent = '';
+    diagnostics(null);
+    highlights();
+  }
+  input.addEventListener('input', clear);
+  get('scan').addEventListener('click', () => {
+    clear();
+    try {
+      const answers = parseAnswers(input.value);
+      const scanToken = crypto.randomUUID();
+      const result = engine.scan(answers, scanToken, get('diagnostic').checked);
+      render(result);
+      diagnostics(result.diagnostics);
+      get('status').textContent = `Доступных элементов: ${result.found}. Сопоставлено: ${result.matched}. Неоднозначно: ${result.ambiguous}. Готово: ${result.ready}.`;
+      if (result.ready) token = scanToken;
+      else get('status').textContent += ' Если задание загружается, повторите поиск.';
+      confirm.disabled = !token;
+      highlights();
+    } catch (error) { get('status').textContent = error.message || 'Ошибка поиска'; }
+  });
+  confirm.addEventListener('click', () => {
+    if (!token) return;
+    const id = token;
+    token = undefined;
+    confirm.disabled = true;
+    highlights();
+    try {
+      const result = engine.fill(id);
+      if (!result) throw new Error('Предпросмотр устарел. Повторите поиск.');
+      render(result);
+      get('status').textContent = `Заполнено заданий: ${result.filled}. Не заполнено: ${result.rows.length - result.filled}.`;
+    } catch {
+      get('status').textContent = 'Не удалось завершить заполнение. Проверьте страницу и повторите поиск.';
+    }
+  });
+
+  function position(x, y) {
+    const { width, height } = box.getBoundingClientRect();
+    Object.assign(box.style, { left: `${Math.max(0, Math.min(x, innerWidth - width))}px`,
+      top: `${Math.max(0, Math.min(y, innerHeight - height))}px`, right: 'auto', bottom: 'auto' });
+  }
+  function fit() {
+    if (!box.hidden && box.style.left) {
+      const rect = box.getBoundingClientRect();
+      position(rect.x, rect.y);
+    }
+    scheduleHighlights();
+  }
+  const handle = get('heading');
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    const { x, y } = box.getBoundingClientRect();
+    drag = { id: event.pointerId, dx: event.clientX - x, dy: event.clientY - y };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (event.pointerId === drag?.id) position(event.clientX - drag.dx, event.clientY - drag.dy);
+  });
+  handle.addEventListener('lostpointercapture', () => { drag = undefined; });
+  get('minimize').addEventListener('click', () => {
+    box.hidden = true;
+    compact.hidden = false;
+    compact.focus();
+    highlights();
+  });
+  compact.addEventListener('click', () => { open(); input.focus(); });
+
+  function ensureAttached() {
+    if (opened && document.documentElement && host.parentNode !== document.documentElement) {
+      document.documentElement.append(host);
+      observer.disconnect();
+      observer.observe(document, { childList: true });
+      observer.observe(document.documentElement, { childList: true });
+    }
+  }
+  const observer = new MutationObserver(ensureAttached);
+  const sizeObserver = new ResizeObserver(fit);
+  function open() {
+    box.hidden = false;
+    compact.hidden = true;
+    if (!opened) {
+      opened = true;
+      ensureAttached();
+      sizeObserver.observe(box);
+      window.addEventListener('resize', fit);
+      window.addEventListener('scroll', scheduleHighlights, true);
+    }
+    fit();
+  }
+  get('close').addEventListener('click', () => {
+    opened = false;
+    observer.disconnect();
+    sizeObserver.disconnect();
+    window.removeEventListener('resize', fit);
+    window.removeEventListener('scroll', scheduleHighlights, true);
+    clear();
+    input.value = '';
+    host.remove();
+    globalThis.chrome?.runtime?.sendMessage({ action: 'local-field-filler-close' })?.catch(() => {});
+  });
+  globalThis.localFieldPanel = { open };
+  open();
+})();

@@ -6,7 +6,7 @@
   const normalize = (text) => text.normalize('NFKC').toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const textOf = (element) => (element.innerText ?? element.textContent ?? '').trim();
-  const control = 'input:not([type="hidden" i]), textarea, select, [contenteditable]:not([contenteditable="false" i]), [role="textbox"]';
+  const control = 'input:not([type="hidden" i]), textarea, select, [contenteditable]:not([contenteditable="false" i]), [role="textbox"], [role="checkbox"], [role="radio"]';
   const candidates = `input, ${control}`;
   const supported = new Set(['text', 'number', 'search']);
   const boundary = 'body, html, main, [role="main"]';
@@ -115,20 +115,47 @@
       return { field, index, shown, reason, sources: !reason || diagnostic ? describe(field) : [] };
     });
     const available = fields.filter(({ reason }) => !reason);
+    const choices = globalThis.localAnswerChoices;
+    const groups = choices?.groups(normalize, visible) ?? [];
     const rows = answers.map(({ question, answer }) => {
       const key = normalize(question);
+      const groupMatches = key ? groups.filter(({ prompts }) => prompts.some((prompt) => normalize(prompt) === key)) : [];
       const matches = key ? available.flatMap((candidate) => {
         const match = evidence(key, candidate.sources);
         return match?.score >= 55 ? [{ ...candidate, match }] : [];
       }) : [];
-      return { question, answer, matches, confidence: 'Низкая', status: 'Надёжное соответствие не найдено' };
+      return { question, answer, matches, groupMatches, confidence: 'Низкая', status: 'Надёжное соответствие не найдено' };
     });
     const claims = new Map();
-    for (const { matches } of rows) {
+    for (const { matches, groupMatches } of rows) {
+      for (const { options } of groupMatches) {
+        for (const { el } of options) claims.set(el, (claims.get(el) ?? 0) + 1);
+      }
       for (const { field } of matches) claims.set(field, (claims.get(field) ?? 0) + 1);
     }
     for (const row of rows) {
+      if (row.groupMatches.length) {
+        const group = row.groupMatches[0];
+        row.type = group.type;
+        row.fieldLabel = `${group.type} · ${group.options.length} вариант(а)`;
+        const prepared = choices.prepare(group, row.answer, normalize);
+        row.options = prepared.options.map(({ label, checked, target, safe }) => ({ label, checked, target, safe }));
+        if (row.groupMatches.length > 1 || row.matches.length || group.options.some(({ el }) => claims.get(el) > 1)) {
+          row.ambiguous = true;
+          row.confidence = 'Средняя';
+          row.status = 'Неоднозначно: несколько совпадений или конфликт ответов';
+        } else if (prepared.error) {
+          row.confidence = 'Средняя';
+          row.status = prepared.error;
+        } else {
+          row.confidence = 'Высокая';
+          row.status = 'Готово к заполнению';
+          row.choice = { ...group, ...prepared };
+        }
+        continue;
+      }
       if (!row.matches.length) continue;
+      row.type = 'TEXT';
       row.fieldLabel = row.matches.map(({ index, field }) => `№${index + 1} (${typeOf(field)})`).join(', ');
       const { field, match } = row.matches[0];
       if (row.matches.length > 1 || claims.get(field) > 1 || match.shared) {
@@ -139,7 +166,7 @@
         row.confidence = match.score >= 80 ? 'Высокая' : 'Средняя';
         row.fieldLabel += ` — ${match.source}: ${match.text.slice(0, 250)}`;
         if (match.score < 80) row.status = 'Недостаточно уверенности — заполнение отключено';
-        else if (!compatible(field, row.answer)) row.status = 'Формат ответа не подходит этому полю';
+        else if (typeof row.answer !== 'string' || !compatible(field, row.answer)) row.status = 'Формат ответа не подходит этому полю';
         else {
           row.field = field;
           row.original = field.value;
@@ -147,20 +174,21 @@
         }
       }
     }
-    const found = available.length;
+    const choiceOptions = new Map(groups.flatMap(({ options }) => options.map((item) => [item.el, item])));
+    const found = available.length + [...choiceOptions.values()].filter(({ safe }) => safe).length;
     if (!diagnostic) return { rows, found };
     const details = fields.map(({ field, index, reason, sources, shown }) => ({
       index: index + 1, type: typeOf(field), declaredType: field.getAttribute('type'), shown,
       placeholder: field.getAttribute('placeholder'), ariaLabel: field.getAttribute('aria-label'),
       context: [...new Set(sources.map(({ source, text }) => `${source}: ${text.slice(0, 220)}`))].slice(0, 8),
-      reason: reason || (rows.some((row) => row.field === field) ? 'Готово к заполнению' :
+      reason: choiceOptions.has(field) ? (choiceOptions.get(field).safe ? 'Вариант в группе; см. предпросмотр' : 'Вариант недоступен') : reason || (rows.some((row) => row.field === field) ? 'Готово к заполнению' :
         rows.some(({ matches }) => matches.some((entry) => entry.field === field)) ?
           'Есть кандидат, но заполнение не предложено (см. предпросмотр)' : 'Не связано ни с одним вопросом'),
     }));
     return { rows, found, diagnostics: {
       inputs: fields.filter(({ field }) => field.localName === 'input').length,
       textareas: fields.filter(({ field }) => field.localName === 'textarea').length,
-      skipped: fields.length - found,
+      skipped: fields.filter(({ field, reason }) => reason && !choiceOptions.get(field)?.safe).length,
       frames: document.querySelectorAll('iframe, frame').length,
       openShadowHosts: Array.from(document.querySelectorAll('*')).filter((node) => node.shadowRoot).length,
       details,
@@ -170,17 +198,25 @@
   function report(found, rows) {
     return { found, ambiguous: rows.filter(({ ambiguous }) => ambiguous).length,
       matched: rows.filter(({ confidence }) => confidence === 'Высокая').length,
-      rows: rows.map(({ question, answer, fieldLabel, status, confidence }) =>
-        ({ question, answer, fieldLabel, status, confidence })) };
+      rows: rows.map(({ question, answer, fieldLabel, status, confidence, type, options }) =>
+        ({ question, answer, fieldLabel, status, confidence, type, options })) };
   }
 
   globalThis.localFieldFiller = {
     scan(answers, token, diagnostic) {
       const { found, rows, diagnostics } = analyze(answers, diagnostic);
       clearTimeout(expiry);
-      plan = rows.some(({ field }) => field) ? { token, answers, rows, found } : undefined;
+      plan = rows.some(({ field, choice }) => field || choice) ? { token, answers, rows, found } : undefined;
       if (plan) expiry = setTimeout(() => { plan = undefined; }, 5 * 60 * 1000);
-      return { ...report(found, rows), diagnostics, ready: rows.filter(({ field }) => field).length };
+      return { ...report(found, rows), diagnostics, ready: rows.filter(({ field, choice }) => field || choice).length };
+    },
+    clear() {
+      plan = undefined;
+      clearTimeout(expiry);
+    },
+    targets(token) {
+      return plan?.token === token ? plan.rows.flatMap(({ field, choice }) => field ? [field] :
+        choice?.options.filter(({ checked, target }) => target || checked !== target).map(({ el }) => el) ?? []) : [];
     },
     fill(token) {
       if (!plan || plan.token !== token) return null;
@@ -190,6 +226,13 @@
       let filled = 0;
       const changed = [];
       for (const [index, row] of rows.entries()) {
+        if (row.choice) {
+          const refresh = () => analyze(answers).rows[index].choice;
+          const error = globalThis.localAnswerChoices.apply(row.choice, refresh);
+          if (error) row.status = error;
+          else changed.push(row);
+          continue;
+        }
         if (!row.field) continue;
         const current = analyze(answers).rows[index];
         const field = row.field;
@@ -206,7 +249,10 @@
         changed.push(row);
       }
       for (const row of changed) {
-        if (row.field.isConnected && row.field.value === row.answer) {
+        const verified = row.choice ? analyze(answers).rows[rows.indexOf(row)].choice?.options : null;
+        if (row.choice ? verified?.length === row.choice.options.length && verified.every((option, i) =>
+          option.el === row.choice.options[i].el && option.checked === row.choice.options[i].target) :
+          row.field.isConnected && row.field.value === row.answer) {
           filled++;
           row.status = 'Заполнено';
         } else row.status = 'Поле изменило или не сохранило ответ';
