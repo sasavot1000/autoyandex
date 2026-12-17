@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Заполнение полей</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>Заполнение полей</h1>
+  <label for="answers">Ответы в формате JSON</label>
+  <textarea id="answers" rows="9" spellcheck="false" autocomplete="off" placeholder='{"answers":[{"question":"Столица Франции?","answer":"Париж"}]}'></textarea>
+  <div class="actions">
+    <button id="scan" type="button">Найти поля</button>
+    <button id="confirm" type="button" disabled>Подтвердить заполнение</button>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <ol id="results" aria-label="Соответствия"></ol>
+</body>
+</html>
