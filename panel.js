@@ -72,7 +72,8 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
           placeholder: '{"answers":[{"question":"Столица Франции?","answer":"Париж"}]}' }),
         make('label', {}, make('input', { type: 'checkbox', id: 'diagnostic' }), ' Диагностика при поиске'),
         make('div', { class: 'actions' }, button({ id: 'scan' }, 'Найти поля'),
-          button({ id: 'confirm', disabled: '' }, 'Подтвердить заполнение')),
+          button({ id: 'confirm', disabled: '' }, 'Подтвердить заполнение'),
+          button({ id: 'teach', hidden: '' }, 'Показать ручной пример')),
         make('p', { id: 'status', role: 'status', 'aria-live': 'polite' }),
         make('ol', { id: 'results', 'aria-label': 'Соответствия' }),
         make('section', { id: 'diagnostic-result', 'aria-label': 'Диагностика DOM', hidden: '' })),
@@ -92,6 +93,8 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
   const input = get('answers');
   const confirm = get('confirm');
   let token;
+  let teachToken;
+  let lesson;
   let previewDiagnostics;
   let opened = false;
   let drag;
@@ -244,6 +247,9 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
     if (!raf) raf = requestAnimationFrame(() => { raf = null; highlights(); });
   }
   function clear() {
+    lesson?.abort();
+    teachToken = undefined;
+    get('teach').hidden = !lesson;
     engine.clear();
     token = undefined;
     confirm.disabled = true;
@@ -264,11 +270,37 @@ MATCHING: {"answers":[{"question":"Соедини каждый шаг с ном�
       previewDiagnostics = result.diagnostics;
       diagnostics(previewDiagnostics, result);
       get('status').textContent = `Доступных элементов: ${result.found}. Сопоставлено: ${result.matched}. Неоднозначно: ${result.ambiguous}. Готово: ${result.ready}.`;
+      teachToken = result.teachable ? scanToken : undefined;
+      get('teach').hidden = !teachToken;
       if (result.ready) token = scanToken;
       else get('status').textContent += ' Если задание загружается, повторите поиск.';
       confirm.disabled = !token;
       highlights();
     } catch (error) { get('status').textContent = error.message || 'Ошибка поиска'; }
+  });
+  get('teach').addEventListener('click', async () => {
+    if (lesson) { lesson.abort(); return; }
+    if (!teachToken) return;
+    const controller = new AbortController();
+    lesson = controller;
+    const id = teachToken;
+    teachToken = token = undefined;
+    confirm.disabled = true;
+    input.disabled = get('scan').disabled = true;
+    get('teach').textContent = 'Отменить ручной пример';
+    highlights();
+    const show = (message) => { get('status').textContent = message; };
+    try {
+      const error = await engine.teach(id, { abort: controller.signal, show });
+      if (opened) show(error || 'Ручной пример проверен. Нажмите «Найти поля» и подтвердите оставшиеся пары.');
+    } catch {
+      if (opened) show('Не удалось проверить ручной пример. Автоматизация не включена.');
+    } finally {
+      lesson = undefined;
+      get('teach').hidden = true;
+      get('teach').textContent = 'Показать ручной пример';
+      input.disabled = get('scan').disabled = false;
+    }
   });
   confirm.addEventListener('click', async () => {
     if (!token) return;

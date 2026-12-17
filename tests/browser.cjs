@@ -481,7 +481,7 @@ const puppeteer = require('puppeteer-core');
     await checkboxLine.$eval('svg', (el) => el.removeAttribute('aria-label'));
     const unknownState = await scanCheckboxMatching([fivePairs]);
     assert.equal(unknownState.ready, 0);
-    assert.match(unknownState.rows[0].status, /нужен адаптер/);
+    assert.match(unknownState.rows[0].status, /ручной пример/);
     assert.equal(unknownState.diagnostics.groups.length, 2);
     await checkboxLine.evaluate(() => {
       const svg = document.querySelector('#task svg');
@@ -535,6 +535,53 @@ const puppeteer = require('puppeteer-core');
     // Moving unrelated controls into the same scope invalidates geometric inference.
     await nested.evaluate(() => document.getElementById('board').append(document.createElement('input')));
     assert.equal((await scanNested()).ready, 0);
+    // Unannotated SVG: a read-only scan cannot infer the action. A real manual
+    // pair teaches the gesture, then confirmation creates the rest through DOM activation.
+    const learned = await browser.newPage();
+    learned.on('pageerror', (error) => errors.push(error.message));
+    await learned.setViewport({ width: 1200, height: 800 });
+    await learned.goto(pathToFileURL(resolve(root, 'nested-matching-test.html')).href);
+    const learnedDom = learned.mainFrame().isolatedRealm();
+    await exposePanel(learnedDom);
+    await inject(learnedDom);
+    await learned.evaluate((data) => {
+      const task = document.getElementById('task');
+      task.removeAttribute('aria-describedby');
+      const svg = task.querySelector('svg');
+      svg.removeAttribute('aria-label');
+      new MutationObserver(() => svg.querySelectorAll('line[aria-labelledby]')
+        .forEach((line) => line.removeAttribute('aria-labelledby'))).observe(svg, { childList: true });
+      const root = Array.from(document.documentElement.children).find((el) => el.shadowRoot).shadowRoot;
+      root.querySelector('#answers').value = JSON.stringify({ answers: [data] });
+      root.querySelector('#scan').click();
+      if (!root.querySelector('#confirm').disabled || root.querySelector('#teach').hidden) throw new Error('Expected read-only learning');
+      root.querySelector('#teach').click();
+    }, fivePairs);
+    const waitForLesson = (message) => learned.waitForFunction((text) => Array.from(document.documentElement.children)
+      .find((el) => el.shadowRoot).shadowRoot.querySelector('#status').textContent.includes(text), {}, message);
+    await waitForLesson('Нажмите вручную слева');
+    // JS clicks must not qualify as the manual demonstration (the fixture ignores this injected event).
+    await learned.$eval('#label-left-1', (label) => label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+    await learned.waitForFunction(() => Array.from(document.documentElement.children).find((el) => el.shadowRoot)
+      .shadowRoot.querySelector('#status').textContent.includes('Нажмите вручную слева'));
+    // The untrusted label event can still activate browser defaults; clear only the fixture's pending checkbox if needed.
+    if (await learned.$eval('#left-1', (el) => el.checked)) await learned.$eval('#left-1', (el) => el.click());
+    await learned.click('#label-left-1');
+    await waitForLesson('Теперь нажмите вручную справа');
+    await learned.click('#label-right-2');
+    await waitForLesson('Ручной пример проверен');
+    const learnedStage = await learnedDom.evaluate((data) => localFieldFiller.scan([data], 'learned', true), fivePairs);
+    assert.equal(learnedStage.ready, 1, JSON.stringify(learnedStage.rows));
+    assert.deepEqual(learnedStage.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 0 });
+    assert.equal(learnedStage.diagnostics.matchingWidgets[0].interaction, 'Два клика, подтверждённые ручным примером');
+    const partial = await learnedDom.evaluate((data) => localFieldFiller.scan([{ ...data, answer: data.answer.slice(0, 2) }], 'partial', true), fivePairs);
+    assert.equal(partial.ready, 1);
+    assert.deepEqual(partial.rows[0].matchingProgress, { matched: 2, prepared: 1, created: 0 });
+    await learnedDom.evaluate((data) => localFieldFiller.scan([data], 'learned', true), fivePairs);
+    const learnedFill = await learnedDom.evaluate(() => localFieldFiller.fill('learned'));
+    assert.equal(learnedFill.filled, 1, JSON.stringify(learnedFill.rows));
+    assert.deepEqual(learnedFill.rows[0].matchingProgress, { matched: 5, prepared: 4, created: 4 });
+    assert.equal(await learned.$$eval('svg line', (nodes) => nodes.length), 5);
     assert.deepEqual(errors, []);
     console.log('Chromium DOM, choices and floating panel tests passed:', await browser.version());
   } finally { await browser.close(); }

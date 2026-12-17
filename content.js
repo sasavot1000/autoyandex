@@ -2,6 +2,7 @@
   // Keep one plan per isolated-world document, including across rescans.
   if (globalThis.localFieldFiller) return;
   let plan;
+  let teaching;
   let expiry;
   const normalize = (text) => text.normalize('NFKC').toLowerCase()
     .replace(/[\u200B\uFEFF]/gu, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
@@ -145,6 +146,7 @@
           row.status = 'Неоднозначно: несколько заданий или ответов';
         } else {
           const widget = row.widgets[0];
+          if (widget.teachable) row.teachable = widget;
           const prepared = matching.prepare(widget, row.answer, normalize);
           row.fieldLabel = `${widget.left?.length ?? 0} слева · ${widget.right?.length ?? 0} справа`;
           row.pairs = prepared.pairs;
@@ -280,11 +282,21 @@
     scan(answers, token, diagnostic) {
       const { found, rows, diagnostics } = analyze(answers, diagnostic);
       clearTimeout(expiry);
+      const lessons = rows.filter(({ teachable }) => teachable);
+      teaching = lessons.length === 1 ? { token, widget: lessons[0].teachable } : undefined;
       plan = rows.some(({ field, choice, matching }) => field || choice || matching) ? { token, answers, rows, found } : undefined;
       if (plan) expiry = setTimeout(() => { plan = undefined; }, 5 * 60 * 1000);
-      return { ...report(found, rows), diagnostics, ready: rows.filter(({ field, choice, matching }) => field || choice || matching).length };
+      return { ...report(found, rows), diagnostics, teachable: Boolean(teaching), ready: rows.filter(({ field, choice, matching }) => field || choice || matching).length };
+    },
+    async teach(token, signal) {
+      if (teaching?.token !== token) return 'Нет однозначного задания для ручного примера.';
+      const { widget } = teaching;
+      teaching = undefined;
+      plan = undefined;
+      return globalThis.localFieldMatching.learn(widget, visible, signal);
     },
     clear() {
+      teaching = undefined;
       plan = undefined;
       clearTimeout(expiry);
     },

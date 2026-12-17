@@ -13,6 +13,7 @@
   const accessibleName = (el) => (el.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/)
     .filter(Boolean).map((id) => document.getElementById(id)?.textContent?.trim() ?? '').filter(Boolean).join(' ') ||
     el.getAttribute('aria-label')?.trim() || (el.innerText ?? el.textContent).trim();
+  const taught = new WeakMap();
   const wait = () => new Promise((resolve) => setTimeout(resolve, 25));
 
   const scopeBoundary = 'article, section, form, [role="region"], [role="article"]';
@@ -85,8 +86,7 @@
     return { ...widget, links, busy: points.filter(({ el }) => el.checked).map(({ id }) => id) };
   }
 
-  // Read-only discovery for unmarked layouts: exact question plus full coverage
-  // of the checkbox labels by the requested pairs. It needs no SVG/Canvas to classify.
+  // Bounded discovery for unmarked layouts. Geometry can verify an observed line, but cannot establish a gesture by itself.
   function readGeometry(root, anchor, visible, answer, normalize) {
     if (!root.isConnected || !root.contains(anchor) || root.matches(pageBoundary) ||
         root.querySelector('input:not([type="checkbox" i]), select, textarea, button, article, section, form, [role="region"]')) return null;
@@ -95,14 +95,14 @@
     if (answer.length < 2 || leftKeys.size !== answer.length || rightKeys.size !== answer.length ||
         leftKeys.has('') || rightKeys.has('')) return null;
     const points = [...root.querySelectorAll(checkbox)].map((el) => checkboxPoint(el, visible));
-    if (points.length !== answer.length * 2 || points.some(({ labelNode }) => !labelNode || !root.contains(labelNode))) return null;
+    if (points.length < answer.length * 2 || points.length % 2 || points.some(({ labelNode }) => !labelNode || !root.contains(labelNode))) return null;
     const ordered = [...points].sort((a, b) => a.labelNode.getBoundingClientRect().left - b.labelNode.getBoundingClientRect().left);
-    const leftSet = new Set(ordered.slice(0, answer.length));
+    const leftSet = new Set(ordered.slice(0, points.length / 2));
     const left = points.filter((point) => leftSet.has(point));
     const right = points.filter((point) => !leftSet.has(point));
     const covers = (side, keys) => {
       const values = new Set(side.map(({ label }) => normalize(label)));
-      return values.size === keys.size && [...values].every((key) => keys.has(key));
+      return values.size === side.length && !values.has('') && [...keys].every((key) => values.has(key));
     };
     if (!covers(left, leftKeys) || !covers(right, rightKeys)) return null;
     const bounds = (items) => items.map(({ labelNode }) => labelNode.getBoundingClientRect());
@@ -115,8 +115,112 @@
     const stores = [...root.querySelectorAll('svg')].filter(namedStore);
     const widget = { root, question: accessibleName(anchor), anchor, left, right, mode: 'geometry-labels', answer, normalize,
       store: stores.length === 1 ? stores[0] : null };
-    return widget.store ? readCheckboxState(widget, visible) : { ...widget,
+    const standard = widget.store ? readCheckboxState(widget, visible) : { ...widget,
       error: 'Найдены обе колонки, но нет однозначного DOM-подтверждения линий; автоматическое соединение отключено' };
+    if (!standard.error) return standard;
+    const storesInGap = [...root.querySelectorAll('svg')].filter((svg) => {
+      const box = svg.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.left < Math.max(...l.map(({ right }) => right)) &&
+        box.right > Math.min(...r.map(({ left }) => left));
+    });
+    if (storesInGap.length !== 1 || [...left, ...right].some(({ activator }) => !activator)) return standard;
+    const measured = readMeasured({ ...widget, store: storesInGap[0] }, visible);
+    if (!measured) return standard;
+    const learned = taught.get(root);
+    if (learned && samePoints(learned, measured)) return { ...measured, interaction: 'Два клика, подтверждённые ручным примером' };
+    return { ...measured, teachable: true, error: 'Точки и SVG найдены. Покажите один ручной пример из JSON, чтобы подтвердить два клика.' };
+  }
+
+  function samePoints(a, b) {
+    return a.store === b.store && a.question === b.question && ['left', 'right'].every((side) =>
+      a[side].length === b[side].length && a[side].every(({ el, activator, label }, i) => {
+        const other = b[side][i];
+        return el === other.el && activator === other.activator && label === other.label;
+      }));
+  }
+
+  function readMeasured(widget, visible) {
+    const { store } = widget;
+    const sides = ['left', 'right'];
+    const [left, right] = sides.map((side) => widget[side].map((point, i) => ({ ...point, id: `${side}-${i}` })));
+    const points = [...left, ...right];
+    if (points.some(({ el }) => el.indeterminate)) return null;
+    const nearest = (pos, options) => {
+      const close = options.filter(({ activator }) => {
+        const box = activator.getBoundingClientRect();
+        return pos.x >= box.left - 9 && pos.x <= box.right + 9 && pos.y >= box.top - 9 && pos.y <= box.bottom + 9;
+      });
+      return close.length === 1 ? close[0].id : null;
+    };
+    const links = [];
+    for (const edge of store.querySelectorAll('line, path')) {
+      if (edge.closest('defs, marker, clipPath, mask')) continue;
+      if (!visible(edge) || getComputedStyle(edge).stroke === 'none') return null;
+      const matrix = edge.getScreenCTM();
+      const length = edge.getTotalLength();
+      if (!matrix || !(length > 0)) return null;
+      const ends = [edge.getPointAtLength(0).matrixTransform(matrix), edge.getPointAtLength(length).matrixTransform(matrix)];
+      const forward = { left: nearest(ends[0], left), right: nearest(ends[1], right) };
+      const reverse = { left: nearest(ends[1], left), right: nearest(ends[0], right) };
+      const matches = [forward, reverse].filter((link) => link.left && link.right);
+      if (matches.length !== 1) return null;
+      links.push(matches[0]);
+    }
+    if (store.querySelector('polyline, polygon, use') || new Set(links.map(({ left }) => left)).size !== links.length ||
+        new Set(links.map(({ right }) => right)).size !== links.length) return null;
+    return { ...widget, left, right, links, busy: points.filter(({ el }) => el.checked).map(({ id }) => id) };
+  }
+
+  // A gesture is learned from two trusted user clicks plus the exact change in
+  // page-rendered SVG. Merely detecting SVG (or receiving .click()) proves nothing.
+  async function learn(widget, visible, signal) {
+    const fresh = () => readGeometry(widget.root, widget.anchor, visible, widget.answer, widget.normalize);
+    const initial = fresh();
+    if (!initial?.teachable || !samePoints(widget, initial) || initial.busy.length) return 'Состояние изменилось. Повторите поиск.';
+    const used = (predicate) => initial.links.some(predicate);
+    const match = widget.answer.map(({ left, right }) => ({
+      l: initial.left.find(({ label }) => widget.normalize(label) === widget.normalize(left)),
+      r: initial.right.find(({ label }) => widget.normalize(label) === widget.normalize(right)),
+    })).find(({ l, r }) => !used((link) => link.left === l?.id || link.right === r?.id) && l?.enabled && r?.enabled);
+    if (!match) return 'Нет свободной пары для ручного примера.';
+    const keys = initial.links.map(linkKey);
+    const equalEdges = (state, expected) => state && samePoints(initial, state) && state.links?.length === expected.length &&
+      state.links.every((edge) => expected.includes(linkKey(edge)));
+    const click = (point, prompt) => new Promise((resolve) => {
+      signal.show(prompt);
+      const capture = (event) => {
+        if (!event.isTrusted || event.target === point.el || !point.activator.contains(event.target)) return;
+        finish(true);
+      };
+      const finish = (ok) => {
+        clearTimeout(timeout);
+        widget.root.removeEventListener('click', capture, true);
+        signal.abort.removeEventListener('abort', stop);
+        resolve(ok);
+      };
+      const stop = () => finish(false);
+      const timeout = setTimeout(stop, 45000);
+      widget.root.addEventListener('click', capture, true);
+      signal.abort.addEventListener('abort', stop, { once: true });
+      if (signal.abort.aborted) stop();
+    });
+    if (!await click(match.l, `Нажмите вручную слева: «${match.l.label}»`)) return 'Ручной пример отменён или не получен.';
+    await wait();
+    const selected = fresh();
+    if (!equalEdges(selected, keys) || selected.busy.length !== 1 || selected.busy[0] !== match.l.id) {
+      return 'Первый клик не привёл к проверяемому выбору левой точки.';
+    }
+    if (!await click(match.r, `Теперь нажмите вручную справа: «${match.r.label}»`)) return 'Ручной пример отменён или не получен.';
+    const expected = [...keys, linkKey({ left: match.l.id, right: match.r.id })];
+    for (let attempt = 0; attempt < 12 && !signal.abort.aborted; attempt++) {
+      await wait();
+      const result = fresh();
+      if (equalEdges(result, expected) && !result.busy.length) {
+        taught.set(widget.root, initial);
+        return null;
+      }
+    }
+    return 'После второго клика нужная SVG-линия не подтверждена. Автоматизация отключена.';
   }
 
   function discover(visible, answers, normalize) {
@@ -141,11 +245,17 @@
         el.textContent.length <= 1200 && normalize(el.textContent) === key && !el.querySelector('input, button, label') && visible(el) &&
         ![...el.children].some((child) => normalize(child.textContent) === key && visible(child)));
       for (const anchor of anchors) {
-        if ([...known, ...passive.map(({ root }) => root)].some((root) => root.contains(anchor))) continue;
+        if ([...known].some((root) => root.contains(anchor))) continue;
         for (let root = anchor.parentElement, depth = 0; root && depth < 8 && !root.matches(pageBoundary); root = root.parentElement, depth++) {
-          if ([...known, ...passive.map((widget) => widget.root)].some((other) => root.contains(other))) break;
+          if ([...known].some((other) => root.contains(other))) break;
           const candidate = readGeometry(root, anchor, visible, answer, normalize);
-          if (candidate) { passive.push(candidate); break; }
+          if (candidate) {
+            const overlap = passive.findIndex(({ root: other }) => other.contains(root) || root.contains(other));
+            if (overlap < 0) passive.push(candidate);
+            else if (passive[overlap].root === root && passive[overlap].question === candidate.question &&
+                     (candidate.teachable || !candidate.error)) passive[overlap] = candidate;
+            break;
+          }
           if (root.matches(scopeBoundary)) break;
         }
       }
@@ -253,5 +363,5 @@
     return null;
   }
 
-  globalThis.localFieldMatching = { isAnswer, discover, prepare, apply };
+  globalThis.localFieldMatching = { isAnswer, discover, prepare, apply, learn };
 })();
